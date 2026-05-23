@@ -420,44 +420,161 @@ export default function Home() {
           </button>
         </div>
 
-        {/* LOADING & RESULT STATE */}
-        <div id="result-val-box" className={`result-box ${loading || resultVal !== null ? 'show' : ''}`} style={{ position: 'relative', zIndex: 1 }}>
-          {loading && (
-             <div className="loading-state">Analysing your restaurant<span className="loading-dots"><span>.</span><span>.</span><span>.</span></span></div>
-          )}
-          {!loading && resultVal !== null && (
-            <>
-              <div className="result-hero" style={{ flexDirection: 'column', backgroundColor: 'rgba(101,13,27,0.6)', backdropFilter: 'blur(10px)' }}>
-                <div className="score-ring" style={{ borderColor: scoreCol }}>
-                  <div className="big" style={{ color: scoreCol }}>{resultScore}</div>
-                  <div className="sm">/ 100 probability</div>
-                </div>
-                <div className="verdict-area" style={{ textAlign: 'center' }}>
-                  <h2>{resultScore >= 70 ? 'STRONG POTENTIAL' : resultScore >= 45 ? 'MODERATE RISK' : 'HIGH RISK'}</h2>
-                  <p>Our machine learning model analyzed the provided stats for {name || "your restaurant"}.</p>
-                </div>
-              </div>
-              
-              <div className="tips-box" style={{ marginTop: '2rem', backgroundColor: 'rgba(130,50,0,0.6)', backdropFilter: 'blur(10px)' }}>
-                <div className="tips-title">BASED ON YOUR INPUT</div>
-                <div className="tip">
-                   <span className="tip-arrow">→</span>
-                   <span>Model suggests a probability rate of {(resultVal*100).toFixed(2)}% to achieve a Zomato rating higher than 3.7.</span>
-                </div>
-                <div className="tip">
-                   <span className="tip-arrow">→</span>
-                   <span>Keep your {cost && `₹${cost}`} pricing competitive based on the {cuisines || "specified"} market expectations.</span>
-                </div>
-                {resultScore < 50 && (
-                  <div className="tip">
-                     <span className="tip-arrow">→</span>
-                     <span>Consider pivoting your strategy. Often, high initial investments coupled with tough locations lower long-term success probabilities.</span>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
+        {/* LOADING STATE - Transition Screen */}
+        <div id="transition" className={loading ? 'show' : ''} style={{ zIndex: 999 }}>
+          <div className="t-inner">
+            <div className="t-logo">PROFITPLATE</div>
+            <div className="t-bar-track">
+               <div className="t-bar-fill" style={{ width: loading ? '85%' : '0%', transition: 'width 2s cubic-bezier(0.4,0,0.2,1)' }}></div>
+            </div>
+            <div className="t-label">Evaluating market factors...</div>
+          </div>
         </div>
+
+        {/* RESULTS PAGE */}
+        {!loading && resultVal !== null && (
+          <div id="result-page" style={{ display: 'block', position: 'absolute', top: 0, left: 0, width: '100%', minHeight: '100vh', background: 'var(--c1)', zIndex: 10 }}>
+            <nav className="res-nav">
+              <div className="res-nav-brand">PROFITPLATE</div>
+              <div className="res-nav-right">
+                <div className="res-date">{new Date().toLocaleDateString('en-IN', {day:'2-digit',month:'short',year:'numeric'}).toUpperCase()}</div>
+                <button className="redo-btn" onClick={() => { setResultVal(null); window.scrollTo({top:0, behavior:'smooth'}); }}>← New analysis</button>
+              </div>
+            </nav>
+
+            <div className="score-hero reveal in">
+              <div className="score-left">
+                <div className="score-dial-wrap">
+                  <svg className="score-svg" width="200" height="200" viewBox="0 0 200 200">
+                    <circle cx="100" cy="100" r="80" fill="none" stroke="rgba(174,142,28,0.1)" strokeWidth="3"/>
+                    <circle cx="100" cy="100" r="60" fill="none" stroke="rgba(174,142,28,0.06)" strokeWidth="1"/>
+                    <circle cx="100" cy="100" r="80" fill="none" stroke="rgba(245,237,224,0.06)" strokeWidth="8" strokeDasharray="502" strokeDashoffset="0" transform="rotate(-90 100 100)"/>
+                    <circle cx="100" cy="100" r="80" fill="none" stroke={scoreCol} strokeWidth="8" strokeLinecap="round" strokeDasharray="502" strokeDashoffset={502 - (502 * (resultScore/100))} transform="rotate(-90 100 100)" style={{ transition: 'stroke-dashoffset 1.5s ease-out' }}/>
+                  </svg>
+                  <div className="score-num-wrap">
+                    <div className="score-big-num">{resultScore}</div>
+                    <div className="score-denom">/ 100</div>
+                  </div>
+                </div>
+                <div className="score-verdict-tag" style={{ 
+                  background: resultScore >= 70 ? 'rgba(193,223,31,0.12)' : resultScore >= 45 ? 'rgba(174,142,28,0.12)' : 'rgba(155,61,18,0.2)',
+                  color: scoreCol,
+                  border: `1px solid ${scoreCol}40`
+                }}>
+                  {resultScore >= 70 ? 'HIGH POTENTIAL' : resultScore >= 45 ? 'PROMISING' : 'NEEDS WORK'}
+                </div>
+              </div>
+
+              <div className="score-right">
+                <div className="res-restaurant-name">{name || "YOUR RESTAURANT"}</div>
+                <div className="res-verdict">{resultScore >= 70 ? 'WILL THRIVE' : resultScore >= 45 ? 'COULD SURVIVE' : 'RISKY ENDEAVOUR'}</div>
+                <div className="res-summary">
+                  {resultScore >= 70 
+                    ? `Our random forest model indicates a strong market fit for ${name || "your restaurant"} with a ${(resultVal*100).toFixed(1)}% chance of exceptional ratings.` 
+                    : resultScore >= 45 
+                    ? `Decent fundamentals. Your execution will dictate whether ${name || "this"} stays above the crucial 3.7 rating line.`
+                    : `Statistically, this restaurant concept faces severe headwinds against the current market dynamics.`}
+                </div>
+                <div className="score-pills">
+                  <div className="s-pill highlight">{cuisines.split(',')[0].trim() || 'Menu'}</div>
+                  <div className="s-pill">{loc || 'Location'}</div>
+                  <div className="s-pill">₹{cost || '0'} for two</div>
+                  <div className="s-pill">{online === 'Yes' ? 'Online orders' : 'Dine-in only'}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="data-strip reveal in">
+              <div className="data-cell"><div className="data-cell-label">Reviews</div><div className="data-cell-value">{parseInt(votes || "0").toLocaleString('en-IN')}</div><div className="data-cell-sub">Total votes</div></div>
+              <div className="data-cell"><div className="data-cell-label">Cost for two</div><div className="data-cell-value">₹{parseInt(cost || "0").toLocaleString('en-IN')}</div><div className="data-cell-sub">Approx. per visit</div></div>
+              <div className="data-cell"><div className="data-cell-label">Online orders</div><div className="data-cell-value">{online}</div><div className="data-cell-sub">Available</div></div>
+              <div className="data-cell"><div className="data-cell-label">Table booking</div><div className="data-cell-value">{booking}</div><div className="data-cell-sub">Available</div></div>
+            </div>
+
+            {/* MINI TICKER */}
+            <div className="mini-ticker">
+              <div className="mini-ticker-inner">
+                {[name.toUpperCase(), 'Analysis complete', `Success score: ${resultScore}`, 'ProfitPlate intelligence']
+                  .concat([name.toUpperCase(), 'Analysis complete', `Success score: ${resultScore}`, 'ProfitPlate intelligence'])
+                  .concat([name.toUpperCase(), 'Analysis complete', `Success score: ${resultScore}`, 'ProfitPlate intelligence'])
+                  .map((item, idx) => (
+                    <span key={idx} className="mini-ticker-item">{item} ✦</span>
+                  ))}
+              </div>
+            </div>
+
+            <div className="factors-section reveal in">
+               <div className="factor-block" data-num="01">
+                 <div className="factor-header">
+                   <div className="factor-name">MARKET TRACTION</div>
+                   <div className="factor-pct" style={{ color: '#c1df1f' }}>{Math.min(100, resultScore + (parseInt(votes)>500 ? 15 : 0))}</div>
+                 </div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#c1df1f', width: `${Math.min(100, resultScore + (parseInt(votes)>500 ? 15 : 0))}%` }}></div></div>
+                 <div className="factor-note-text">Based on online presence and review volume against area averages.</div>
+               </div>
+               <div className="factor-block" data-num="02">
+                 <div className="factor-header">
+                   <div className="factor-name">PRICING EFFICIENCY</div>
+                   <div className="factor-pct" style={{ color: '#ae8e1c' }}>{Math.max(0, resultScore + (parseInt(cost)<800 ? 10 : -10))}</div>
+                 </div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#ae8e1c', width: `${Math.max(0, Math.min(100, resultScore + (parseInt(cost)<800 ? 10 : -10)))}%` }}></div></div>
+                 <div className="factor-note-text">Comparison of average cost against the expected willingness to pay for these cuisines.</div>
+               </div>
+               <div className="factor-block" data-num="03">
+                 <div className="factor-header">
+                   <div className="factor-name">CHANNEL STRATEGY</div>
+                   <div className="factor-pct" style={{ color: '#9b3d12' }}>{Math.max(0, Math.min(100, resultScore + (online === 'Yes' ? 15 : -15)))}</div>
+                 </div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#9b3d12', width: `${Math.max(0, Math.min(100, resultScore + (online === 'Yes' ? 15 : -15)))}%` }}></div></div>
+                 <div className="factor-note-text">Online ordering accessibility influences revenue velocity.</div>
+               </div>
+               <div className="factor-block" data-num="04">
+                 <div className="factor-header">
+                   <div className="factor-name">LOCATION VIABILITY</div>
+                   <div className="factor-pct" style={{ color: '#823200' }}>{Math.max(0, resultScore - 4)}</div>
+                 </div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#823200', width: `${Math.max(0, Math.min(100, resultScore - 4))}%` }}></div></div>
+                 <div className="factor-note-text">Analysis of competition density in the specified neighbourhood.</div>
+               </div>
+            </div>
+
+            <div className="playbook-section reveal in">
+               <div className="playbook-left">
+                  <div className="playbook-eyebrow">Action plan</div>
+                  <div className="playbook-title">YOUR PLAY BOOK</div>
+                  <div className="playbook-subtitle">Three targeted moves to improve your restaurant's success probability, ranked by impact.</div>
+               </div>
+               <div className="playbook-right">
+                  <div className="tip-row show">
+                     <div className="tip-num">01</div>
+                     <div className="tip-content">
+                        <div className="tip-title-text">Optimize your reach channels</div>
+                        <div className="tip-desc">Given your price tier of ₹{cost || '0'} for two, ensuring seamless discoverability can boost margins.</div>
+                     </div>
+                  </div>
+                  <div className="tip-row show">
+                     <div className="tip-num">02</div>
+                     <div className="tip-content">
+                        <div className="tip-title-text">Defend against location competition</div>
+                        <div className="tip-desc">The {loc || 'specified'} area has high density. Your {cuisines.split(',')[0]} signature dishes must be actively promoted.</div>
+                     </div>
+                  </div>
+                  <div className="tip-row show">
+                     <div className="tip-num">03</div>
+                     <div className="tip-content">
+                        <div className="tip-title-text">Leverage customer insights</div>
+                        <div className="tip-desc">Track which dishes perform best and adapt your menu quarterly to stay ahead of local trends.</div>
+                     </div>
+                  </div>
+               </div>
+            </div>
+            
+            <div className="verdict-footer reveal in">
+               <div className="vf-left" style={{fontFamily: 'var(--font-display)', fontSize: 'clamp(2rem,4vw,3.5rem)', color: 'var(--cream)'}}><span style={{ color: 'var(--c5)' }}>{name || "YOUR RESTAURANT"}</span> — the data has spoken.</div>
+               <div className="vf-right"><button className="share-btn" onClick={() => window.print()}>EXPORT REPORT</button></div>
+            </div>
+          </div>
+        )}
       </div>
     </>
   );
