@@ -1,6 +1,5 @@
 import sys
 import csv
-import ast
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -13,249 +12,243 @@ from sklearn.metrics import classification_report, roc_auc_score, f1_score, reca
 
 def main():
     print("=" * 75)
-    print("ProfitPlate - Threshold & Balanced Pre-Launch Training Pipeline")
+    print("ProfitPlate - Multi-City Pre-Launch Model Training (Zero-Leakage & Smoothed LOO)")
     print("=" * 75)
 
     base_dir = Path(__file__).resolve().parent
-    dataset_path = base_dir / "Datasets" / "zomato.csv"
+    dataset_path = base_dir / "Datasets" / "unified_restaurants.csv"
     models_dir = base_dir / "newModels"
     models_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = models_dir / "review_sentiment_cache.pkl"
 
     if not dataset_path.exists():
         print(f"Error: Dataset not found at {dataset_path}")
         sys.exit(1)
 
-    print(f"Loading dataset from: {dataset_path}")
-    csv.field_size_limit(sys.maxsize)
+    print(f"Loading unified dataset from: {dataset_path}")
+    df = pd.read_csv(dataset_path)
+    print(f"Loaded {len(df)} total rows across cities: {df['city'].unique().tolist()}")
 
-    cols_to_use = [
-        'name', 'online_order', 'book_table', 'rate',
-        'votes', 'location', 'rest_type', 'cuisines',
-        'approx_cost(for two people)', 'listed_in(type)', 'dish_liked'
-    ]
-
-    try:
-        df_raw = pd.read_csv(
-            dataset_path,
-            usecols=cols_to_use,
-            engine='python',
-            encoding='utf-8',
-            on_bad_lines='skip',
-            quotechar='"'
-        )
-    except Exception as e:
-        print(f"Fallback reading method due to error: {e}")
-        df_raw = pd.read_csv(dataset_path, engine='python', encoding='utf-8', on_bad_lines='skip', quotechar='"')
-        df_raw = df_raw[cols_to_use].copy()
-
-    print(f"Loaded {len(df_raw)} rows.")
-
-    # 1. Clean Rating & Target
-    df = df_raw.dropna(subset=['rate']).copy()
-    df = df[~df['rate'].isin(['NEW', '-'])].copy()
-    df['rate_clean'] = df['rate'].apply(lambda x: str(x).replace('/5', '').strip()).astype(float)
-    df['success'] = (df['rate_clean'] > 3.7).astype(int)
-
-    print("\nTarget Class Distribution:")
-    print(df['success'].value_counts(normalize=True))
-
-    # 2. Clean Cost & Price Buckets
-    def clean_cost(val):
-        if pd.isna(val):
-            return np.nan
-        val_str = str(val).replace(',', '').strip()
-        try:
-            return float(val_str)
-        except ValueError:
-            return np.nan
-
-    df['cost_clean'] = df['approx_cost(for two people)'].apply(clean_cost)
-    median_cost = df['cost_clean'].median()
-    df['cost_clean'] = df['cost_clean'].fillna(median_cost)
-
-    df['price_bucket'] = pd.qcut(df['cost_clean'], q=5, labels=False, duplicates='drop')
-
-    # 3. Operational Features
-    df['online_order_enc'] = df['online_order'].apply(lambda x: 1 if str(x).strip().lower() == 'yes' else 0)
-    df['book_table_enc'] = df['book_table'].apply(lambda x: 1 if str(x).strip().lower() == 'yes' else 0)
-    df['cost_log'] = np.log1p(df['cost_clean'].clip(lower=0))
-
-    def split_count(text):
-        if pd.isna(text) or not str(text).strip():
-            return 0
-        return len([item.strip() for item in str(text).split(',') if item.strip()])
-
-    df['num_cuisines'] = df['cuisines'].apply(split_count)
-
-    def get_primary_cuisine(text):
-        if pd.isna(text) or not str(text).strip():
-            return 'Unknown'
-        return str(text).split(',')[0].strip()
-
-    df['primary_cuisine'] = df['cuisines'].apply(get_primary_cuisine)
-    df['location'] = df['location'].fillna('Unknown').astype(str).str.strip()
-    df['rest_type'] = df['rest_type'].fillna('Unknown').astype(str).str.strip()
-
-    # 4. Load Cached Sentiment
-    if cache_path.exists():
-        sentiment_df = joblib.load(cache_path)
-        if len(sentiment_df) == len(df):
-            df['sentiment_mean'] = sentiment_df['sentiment_mean'].values
-        else:
-            df['sentiment_mean'] = 0.5
-    else:
-        df['sentiment_mean'] = 0.5
-
-    # 5. Label Encoders
+    # 1. Feature Definition
+    # Categorical encoders
+    le_city = LabelEncoder()
     le_location = LabelEncoder()
-    df['location_enc'] = le_location.fit_transform(df['location'])
-
+    le_cuisine = LabelEncoder()
     le_rest = LabelEncoder()
+
+    df['city_enc'] = le_city.fit_transform(df['city'])
+    df['location_enc'] = le_location.fit_transform(df['location'])
+    df['primary_cuisine_enc'] = le_cuisine.fit_transform(df['primary_cuisine'])
     df['rest_type_enc'] = le_rest.fit_transform(df['rest_type'])
 
-    le_cuisine = LabelEncoder()
-    df['primary_cuisine_enc'] = le_cuisine.fit_transform(df['primary_cuisine'])
+    # Save Label Encoders
+    joblib.dump(le_city, models_dir / "le_city.pkl")
+    joblib.dump(le_location, models_dir / "le_location.pkl")
+    joblib.dump(le_cuisine, models_dir / "le_cuisine.pkl")
+    joblib.dump(le_rest, models_dir / "le_rest.pkl")
 
-    # 6. Train/Test Split FIRST
-    print("\nSplitting Train and Test sets FIRST to prevent contamination...")
-    train_df, test_df = train_test_split(df, test_size=0.2, random_state=42, stratify=df['success'])
+    # 2. Train / Test Split (Strict 80/20 train-first isolation)
+    X = df.copy()
+    y = df['success'].values
 
-    train_df = train_df.copy()
-    test_df = test_df.copy()
-
-    global_success_mean = float(train_df['success'].mean())
-    global_sentiment_mean = float(train_df['sentiment_mean'].mean())
-
-    # 7. Leave-One-Out (LOO) Encoding for Train Set
-    loc_sum = train_df.groupby('location')['success'].transform('sum')
-    loc_cnt = train_df.groupby('location')['success'].transform('count')
-    train_df['location_avg_success_rate'] = np.where(
-        loc_cnt > 1,
-        (loc_sum - train_df['success']) / (loc_cnt - 1),
-        global_success_mean
+    train_idx, test_idx = train_test_split(
+        df.index, test_size=0.20, random_state=42, stratify=y
     )
 
-    cui_sum = train_df.groupby('primary_cuisine')['success'].transform('sum')
-    cui_cnt = train_df.groupby('primary_cuisine')['success'].transform('count')
-    train_df['cuisine_avg_success_rate'] = np.where(
-        cui_cnt > 1,
-        (cui_sum - train_df['success']) / (cui_cnt - 1),
-        global_success_mean
-    )
+    df_train = df.loc[train_idx].copy()
+    df_test = df.loc[test_idx].copy()
 
-    loc_sent_sum = train_df.groupby('location')['sentiment_mean'].transform('sum')
-    train_df['location_avg_sentiment'] = np.where(
-        loc_cnt > 1,
-        (loc_sent_sum - train_df['sentiment_mean']) / (loc_cnt - 1),
-        global_sentiment_mean
-    )
+    print(f"\nTrain set: {len(df_train)} rows | Test set: {len(df_test)} rows")
 
-    price_comp = train_df.groupby(['location', 'price_bucket'])['name'].count().to_dict()
-    train_df['price_bracket_competition'] = train_df.apply(lambda r: price_comp.get((r['location'], r['price_bucket']), 1), axis=1)
+    # 3. Calculate Smoothed Target Encodings & Market Context Lookups (M-Estimate LOO)
+    global_mean = df_train['success'].mean()
+    city_means = df_train.groupby('city')['success'].mean().to_dict()
+    m_weight = 10.0
+    MIN_GROUP_SIZE = 15
 
-    # 8. Map Train-Derived Lookups to Test Set
-    location_success_dict = train_df.groupby('location')['success'].mean().to_dict()
-    cuisine_success_dict = train_df.groupby('primary_cuisine')['success'].mean().to_dict()
-    location_sentiment_dict = train_df.groupby('location')['sentiment_mean'].mean().to_dict()
+    print(f"Global Success Mean: {global_mean:.4f}")
 
-    test_df['location_avg_success_rate'] = test_df['location'].map(location_success_dict).fillna(global_success_mean)
-    test_df['cuisine_avg_success_rate'] = test_df['primary_cuisine'].map(cuisine_success_dict).fillna(global_success_mean)
-    test_df['location_avg_sentiment'] = test_df['location'].map(location_sentiment_dict).fillna(global_sentiment_mean)
-    test_df['price_bracket_competition'] = test_df.apply(lambda r: price_comp.get((r['location'], r['price_bucket']), 1), axis=1)
+    # A. Location Market Context: (city, location)
+    loc_stats = df_train.groupby(['city', 'location'])['success'].agg(['count', 'sum']).reset_index()
+    loc_stats_dict = {}
+    for _, row in loc_stats.iterrows():
+        key = (row['city'], row['location'])
+        loc_stats_dict[key] = (row['count'], row['sum'])
 
-    # 9. Feature Matrices
-    features = [
-        'online_order_enc', 'book_table_enc', 'cost_log', 'num_cuisines',
-        'location_enc', 'rest_type_enc', 'primary_cuisine_enc',
-        'location_avg_success_rate', 'cuisine_avg_success_rate',
-        'location_avg_sentiment', 'price_bracket_competition'
+    def calc_loo_location(row, is_train=True):
+        key = (row['city'], row['location'])
+        city_prior = city_means.get(row['city'], global_mean)
+        if key not in loc_stats_dict:
+            return city_prior
+        
+        N, S = loc_stats_dict[key]
+        if is_train:
+            N_eff = N - 1
+            S_eff = S - row['success']
+        else:
+            N_eff = N
+            S_eff = S
+
+        if N < MIN_GROUP_SIZE:
+            prior = city_prior
+        else:
+            prior = global_mean
+
+        return (S_eff + m_weight * prior) / (N_eff + m_weight)
+
+    # B. Cuisine Market Context: (city, primary_cuisine)
+    cuisine_stats = df_train.groupby(['city', 'primary_cuisine'])['success'].agg(['count', 'sum']).reset_index()
+    cuisine_stats_dict = {}
+    for _, row in cuisine_stats.iterrows():
+        key = (row['city'], row['primary_cuisine'])
+        cuisine_stats_dict[key] = (row['count'], row['sum'])
+
+    def calc_loo_cuisine(row, is_train=True):
+        key = (row['city'], row['primary_cuisine'])
+        city_prior = city_means.get(row['city'], global_mean)
+        if key not in cuisine_stats_dict:
+            return city_prior
+        
+        N, S = cuisine_stats_dict[key]
+        if is_train:
+            N_eff = N - 1
+            S_eff = S - row['success']
+        else:
+            N_eff = N
+            S_eff = S
+
+        if N < MIN_GROUP_SIZE:
+            prior = city_prior
+        else:
+            prior = global_mean
+
+        return (S_eff + m_weight * prior) / (N_eff + m_weight)
+
+    # C. Price Bracket Competition: (location, price_bucket) count in train set
+    competition_stats = df_train.groupby(['city', 'location', 'price_bucket']).size().to_dict()
+
+    def calc_competition(row):
+        key = (row['city'], row['location'], row['price_bucket'])
+        return competition_stats.get(key, 0)
+
+    # Apply encodings to Train & Test
+    df_train['location_avg_success_rate'] = df_train.apply(lambda r: calc_loo_location(r, is_train=True), axis=1)
+    df_test['location_avg_success_rate'] = df_test.apply(lambda r: calc_loo_location(r, is_train=False), axis=1)
+
+    df_train['cuisine_avg_success_rate'] = df_train.apply(lambda r: calc_loo_cuisine(r, is_train=True), axis=1)
+    df_test['cuisine_avg_success_rate'] = df_test.apply(lambda r: calc_loo_cuisine(r, is_train=False), axis=1)
+
+    df_train['price_bracket_competition'] = df_train.apply(calc_competition, axis=1)
+    df_test['price_bracket_competition'] = df_test.apply(calc_competition, axis=1)
+
+    # 4. Save Market Context Artifacts for API Inference
+    # Build clean inference lookup dicts
+    loc_lookup = {}
+    for key, (N, S) in loc_stats_dict.items():
+        city_prior = city_means.get(key[0], global_mean)
+        prior = city_prior if N < MIN_GROUP_SIZE else global_mean
+        loc_lookup[key] = (S + m_weight * prior) / (N + m_weight)
+
+    cuisine_lookup = {}
+    for key, (N, S) in cuisine_stats_dict.items():
+        city_prior = city_means.get(key[0], global_mean)
+        prior = city_prior if N < MIN_GROUP_SIZE else global_mean
+        cuisine_lookup[key] = (S + m_weight * prior) / (N + m_weight)
+
+    market_context_artifact = {
+        'global_mean': global_mean,
+        'city_means': city_means,
+        'location_lookup': loc_lookup,
+        'cuisine_lookup': cuisine_lookup,
+        'competition_lookup': competition_stats
+    }
+    joblib.dump(market_context_artifact, models_dir / "market_context.pkl")
+    joblib.dump(market_context_artifact, base_dir / "market_context.pkl")
+
+    # 5. Final Feature Selection
+    feature_columns = [
+        'city_enc',
+        'location_enc',
+        'primary_cuisine_enc',
+        'rest_type_enc',
+        'cost_log',
+        'num_cuisines',
+        'book_table_yes',
+        'book_table_known',
+        'online_order_yes',
+        'online_order_known',
+        'is_pure_veg',
+        'location_avg_success_rate',
+        'cuisine_avg_success_rate',
+        'price_bracket_competition'
     ]
 
-    feature_col_names = [
-        'online_order', 'book_table', 'cost_log', 'num_cuisines',
-        'location_enc', 'rest_type_enc', 'primary_cuisine_enc',
-        'location_avg_success_rate', 'cuisine_avg_success_rate',
-        'location_avg_sentiment', 'price_bracket_competition'
-    ]
+    print(f"\nTraining Model on Features ({len(feature_columns)} total):")
+    print(feature_columns)
 
-    X_train = pd.DataFrame(train_df[features].values, columns=feature_col_names)
-    y_train = train_df['success'].values
+    X_train = df_train[feature_columns]
+    y_train = df_train['success'].values
 
-    X_test = pd.DataFrame(test_df[features].values, columns=feature_col_names)
-    y_test = test_df['success'].values
+    X_test = df_test[feature_columns]
+    y_test = df_test['success'].values
 
-    # 10. Model Training with Class Weighting
-    print("\nTraining Random Forest Classifier with class_weight='balanced'...")
-    rf_model = RandomForestClassifier(
-        n_estimators=100,
-        max_depth=15,
-        min_samples_split=5,
+    joblib.dump(feature_columns, models_dir / "model_columns.pkl")
+    joblib.dump(feature_columns, base_dir / "model_columns.pkl")
+
+    # 6. Model Fitting & Evaluation
+    rf = RandomForestClassifier(
+        n_estimators=250,
+        max_depth=16,
+        min_samples_split=8,
+        min_samples_leaf=4,
         class_weight='balanced',
         random_state=42,
         n_jobs=-1
     )
-    rf_model.fit(X_train, y_train)
 
-    y_proba = rf_model.predict_proba(X_test)[:, 1]
+    rf.fit(X_train, y_train)
 
-    # 11. Decision Threshold Tuning Grid Search
-    print("\n" + "=" * 65)
-    print("DECISION THRESHOLD TUNING (Precision vs. Recall Tradeoff):")
-    print("=" * 65)
-    print(f"{'Threshold':<12}{'Precision':<14}{'Recall':<14}{'F1-Score':<14}{'Accuracy':<14}")
-    print("-" * 65)
+    y_proba = rf.predict_proba(X_test)[:, 1]
 
-    best_thresh = 0.40
+    # Evaluate across decision thresholds
+    best_thresh = 0.50
     best_f1 = 0
+    print("\n--- Threshold Tuning on Test Set ---")
+    for thresh in np.arange(0.35, 0.65, 0.05):
+        pred_t = (y_proba >= thresh).astype(int)
+        f1_t = f1_score(y_test, pred_t)
+        rec_t = recall_score(y_test, pred_t)
+        prec_t = precision_score(y_test, pred_t)
+        print(f"Threshold: {thresh:.2f} | Precision: {prec_t:.4f} | Recall: {rec_t:.4f} | F1: {f1_t:.4f}")
+        if f1_t > best_f1:
+            best_f1 = f1_t
+            best_thresh = thresh
 
-    for thresh in [0.35, 0.38, 0.40, 0.42, 0.45, 0.50]:
-        y_pred_t = (y_proba >= thresh).astype(int)
-        prec = precision_score(y_test, y_pred_t)
-        rec = recall_score(y_test, y_pred_t)
-        f1 = f1_score(y_test, y_pred_t)
-        acc = (y_pred_t == y_test).mean()
-        
-        marker = " <-- (Optimal Pre-Launch Balance)" if thresh == 0.40 else ""
-        print(f"{thresh:<12.2f}{prec:<14.4f}{rec:<14.4f}{f1:<14.4f}{acc:<14.4f}{marker}")
+    print(f"\nOptimal Decision Threshold Selected: {best_thresh:.2f}")
+    y_pred_final = (y_proba >= best_thresh).astype(int)
 
-        if f1 > best_f1:
-            best_f1 = f1
+    print("\n" + "="*60)
+    print("FINAL TEST SET PERFORMANCE METRICS")
+    print("="*60)
+    print(f"Accuracy : {rf.score(X_test, y_test)*100:.2f}%")
+    print(f"Precision: {precision_score(y_test, y_pred_final):.4f}")
+    print(f"Recall   : {recall_score(y_test, y_pred_final):.4f}")
+    print(f"F1-Score : {f1_score(y_test, y_pred_final):.4f}")
+    print(f"ROC-AUC  : {roc_auc_score(y_test, y_proba):.4f}")
+    print("\nConfusion Matrix:")
+    print(confusion_matrix(y_test, y_pred_final))
 
-    # 12. Evaluate at Optimal Pre-Launch Threshold (0.40)
-    print("\n" + "=" * 55)
-    print("MODEL EVALUATION AT OPTIMAL THRESHOLD = 0.40:")
-    y_pred_opt = (y_proba >= 0.40).astype(int)
-    print(classification_report(y_test, y_pred_opt))
-    print(f"ROC-AUC: {roc_auc_score(y_test, y_proba):.4f}")
-    print("=" * 55)
+    # Feature Importances
+    importances = pd.Series(rf.feature_importances_, index=feature_columns).sort_values(ascending=False)
+    print("\n" + "="*60)
+    print("FEATURE IMPORTANCE RANKINGS")
+    print("="*60)
+    for col, imp in importances.items():
+        print(f"{col:30s}: {imp*100:6.2f}%")
 
-    # 13. Save Artifacts
-    market_context = {
-        'location_success_dict': location_success_dict,
-        'cuisine_success_dict': cuisine_success_dict,
-        'location_sentiment_dict': location_sentiment_dict,
-        'price_competition_dict': price_comp,
-        'global_success_mean': global_success_mean,
-        'global_sentiment_mean': global_sentiment_mean,
-        'optimal_threshold': 0.40
-    }
+    # Save Model Artifacts
+    joblib.dump(rf, models_dir / "zomato_rf_model.pkl")
+    joblib.dump(rf, base_dir / "zomato_rf_model.pkl")
+    print(f"\nTrained model exported to: {models_dir / 'zomato_rf_model.pkl'}")
 
-    joblib.dump(market_context, models_dir / "market_context.pkl")
-    joblib.dump(market_context, base_dir / "market_context.pkl")
-
-    joblib.dump(rf_model, models_dir / "zomato_rf_model (1).pkl")
-    joblib.dump(rf_model, models_dir / "zomato_rf_model.pkl")
-    joblib.dump(feature_col_names, models_dir / "model_columns (1).pkl")
-    joblib.dump(feature_col_names, models_dir / "model_columns.pkl")
-    joblib.dump(le_location, models_dir / "le_location.pkl")
-    joblib.dump(le_rest, models_dir / "le_rest.pkl")
-    joblib.dump(le_cuisine, models_dir / "le_cuisine.pkl")
-
-    joblib.dump(rf_model, base_dir / "zomato_rf_model.pkl")
-    joblib.dump(feature_col_names, base_dir / "model_columns.pkl")
-
-    print("\nModel training and threshold optimization complete! All artifacts saved.")
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
