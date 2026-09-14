@@ -1,0 +1,26 @@
+# Python & Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+env/
+venv/
+.pytest_cache/
+
+# Datasets (Large CSV files)
+Datasets/
+*.csv
+
+# Heavy ML Model Checkpoints & Large Pickles (If storing on Git, use Git LFS or external storage)
+*.pkl
+newModels/*.pkl
+
+# Frontend & Node
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+.ds_store
+.env
+.env.local

@@ -7,16 +7,48 @@ export default function Home() {
 
   // Input states
   const [name, setName] = useState('');
-  const [votes, setVotes] = useState('');
+  const [loading, setLoading] = useState(false);
   const [cost, setCost] = useState('');
   const [loc, setLoc] = useState('');
   const [cuisines, setCuisines] = useState('');
-  const [dishes, setDishes] = useState('');
+  const [restType, setRestType] = useState('');
+  const [primaryCuisine, setPrimaryCuisine] = useState('');
   const [online, setOnline] = useState('Yes');
   const [booking, setBooking] = useState('Yes');
 
-  const [loading, setLoading] = useState(false);
+  const [metaLocations, setMetaLocations] = useState<string[]>([]);
+  const [metaRestTypes, setMetaRestTypes] = useState<string[]>([]);
+  const [metaCuisines, setMetaCuisines] = useState<string[]>([]);
+
+  useEffect(() => {
+    fetch("http://127.0.0.1:8000/metadata")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.locations) setMetaLocations(data.locations);
+        if (data.rest_types) setMetaRestTypes(data.rest_types);
+        if (data.cuisines) setMetaCuisines(data.cuisines);
+        
+        if (!loc && data.locations?.length > 0) setLoc(data.locations[0]);
+        if (!restType && data.rest_types?.length > 0) setRestType(data.rest_types[0]);
+        if (!primaryCuisine && data.cuisines?.length > 0) setPrimaryCuisine(data.cuisines[0]);
+        if (!cuisines && data.cuisines?.length > 0) setCuisines(data.cuisines[0]);
+      })
+      .catch((err) => console.error("Could not load metadata", err));
+  }, []);
   const [resultVal, setResultVal] = useState<number | null>(null);
+  const [baseValue, setBaseValue] = useState<number>(50.0);
+  const [shapExplanation, setShapExplanation] = useState<Array<{
+    feature: string;
+    name: string;
+    impact: number;
+    direction: string;
+  }>>([]);
+  const [marketBreakdown, setMarketBreakdown] = useState<{
+    cuisine_success_rate: number;
+    location_success_rate: number;
+    location_sentiment: number;
+    price_bracket_competition: number;
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Ticker items
@@ -120,7 +152,7 @@ export default function Home() {
   const handlePredict = async () => {
     setErrorMsg('');
     setResultVal(null);
-    if (!name || !votes || !cost || !loc || !cuisines) {
+    if (!name || !cost || !loc || !cuisines) {
       setErrorMsg('Please fill in all required fields marked with *');
       return;
     }
@@ -132,20 +164,29 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-            name: name,
-            online_order: online,
-            book_table: booking,
-            votes: parseInt(votes),
-            cost_for_two: parseFloat(cost),
-            location: loc,
-            cuisines: cuisines,
-            dish_liked: dishes
+          name: name,
+          online_order: online,
+          book_table: booking,
+          cost_for_two: parseFloat(cost),
+          location: loc,
+          rest_type: restType,
+          primary_cuisine: primaryCuisine,
+          cuisines: cuisines
         }),
       });
 
       const data = await response.json();
       if (data.probability !== undefined) {
          setResultVal(data.probability);
+         if (data.market_breakdown) {
+           setMarketBreakdown(data.market_breakdown);
+         }
+         if (data.shap_explanation) {
+           setShapExplanation(data.shap_explanation);
+         }
+         if (data.base_value !== undefined) {
+           setBaseValue(data.base_value);
+         }
          // Scroll to result slightly later
          setTimeout(() => {
             const elm = document.getElementById("result-val-box");
@@ -378,33 +419,91 @@ export default function Home() {
           </div>
 
           <div className="form-card" style={{ backgroundColor: 'rgba(101,13,27,0.6)', backdropFilter: 'blur(10px)' }}>
-            <div className="form-card-title">Market details</div>
+            <div className="form-card-title">Market details (Bangalore & Trained Categories)</div>
             <div className="frow">
-              <div className="fgroup">
-                <label>Number of votes / reviews *</label>
-                <input type="number" min="0" value={votes} onChange={(e) => setVotes(e.target.value)} placeholder="e.g. 420" />
-              </div>
               <div className="fgroup">
                 <label>Cost for two (₹) *</label>
                 <input type="number" min="0" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="e.g. 600" />
               </div>
-            </div>
-            <div className="frow full">
               <div className="fgroup">
-                <label>Location *</label>
-                <input type="text" value={loc} onChange={(e) => setLoc(e.target.value)} placeholder="e.g. Indiranagar" />
+                <label>Location (Bangalore Neighbourhood) *</label>
+                <select 
+                  value={loc} 
+                  onChange={(e) => setLoc(e.target.value)} 
+                  style={{ background: 'rgba(0,0,0,0.5)', color: '#f5ede0', border: '1px solid rgba(174,142,28,0.3)', borderRadius: 4, padding: '0.8.rem 1rem', width: '100%', height: '48px', fontSize: '0.95rem' }}
+                >
+                  {metaLocations.map((l) => (
+                    <option key={l} value={l} style={{ background: '#30080d', color: '#f5ede0' }}>{l}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="frow">
+              <div className="fgroup">
+                <label>Restaurant type *</label>
+                <select 
+                  value={restType} 
+                  onChange={(e) => setRestType(e.target.value)}
+                  style={{ background: 'rgba(0,0,0,0.5)', color: '#f5ede0', border: '1px solid rgba(174,142,28,0.3)', borderRadius: 4, padding: '0.8rem 1rem', width: '100%', height: '48px', fontSize: '0.95rem' }}
+                >
+                  {metaRestTypes.map((r) => (
+                    <option key={r} value={r} style={{ background: '#30080d', color: '#f5ede0' }}>{r}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="fgroup">
+                <label>Primary cuisine *</label>
+                <select 
+                  value={primaryCuisine} 
+                  onChange={(e) => {
+                    setPrimaryCuisine(e.target.value);
+                    if (!cuisines.includes(e.target.value)) {
+                      setCuisines(e.target.value);
+                    }
+                  }}
+                  style={{ background: 'rgba(0,0,0,0.5)', color: '#f5ede0', border: '1px solid rgba(174,142,28,0.3)', borderRadius: 4, padding: '0.8rem 1rem', width: '100%', height: '48px', fontSize: '0.95rem' }}
+                >
+                  {metaCuisines.map((c) => (
+                    <option key={c} value={c} style={{ background: '#30080d', color: '#f5ede0' }}>{c}</option>
+                  ))}
+                </select>
               </div>
             </div>
             <div className="frow full">
               <div className="fgroup">
-                <label>Cuisines (comma-separated) *</label>
-                <input type="text" value={cuisines} onChange={(e) => setCuisines(e.target.value)} placeholder="e.g. North Indian, Mughlai, Chinese" />
-              </div>
-            </div>
-            <div className="frow full">
-              <div className="fgroup">
-                <label>Dishes liked by customers (comma-separated)</label>
-                <textarea value={dishes} onChange={(e) => setDishes(e.target.value)} placeholder="e.g. Butter Chicken, Biryani, Paneer Tikka, Dal Makhani"></textarea>
+                <label>Cuisines offered (comma-separated or selection) *</label>
+                <input 
+                  type="text" 
+                  value={cuisines} 
+                  onChange={(e) => setCuisines(e.target.value)} 
+                  placeholder="e.g. North Indian, Mughlai, Chinese" 
+                />
+                <div style={{ marginTop: '0.5rem', display: 'flex', flexWrap: 'wrap', gap: '0.4rem', maxHeight: '130px', overflowY: 'auto', paddingRight: '0.3rem' }}>
+                  {metaCuisines.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => {
+                        if (!cuisines) {
+                          setCuisines(c);
+                        } else if (!cuisines.includes(c)) {
+                          setCuisines(cuisines + ', ' + c);
+                        }
+                      }}
+                      style={{
+                        background: cuisines.includes(c) ? '#c1df1f' : 'rgba(255,255,255,0.06)',
+                        color: cuisines.includes(c) ? '#000' : 'rgba(245,237,224,0.7)',
+                        border: '1px solid rgba(174,142,28,0.2)',
+                        borderRadius: '3px',
+                        padding: '0.25rem 0.6rem',
+                        fontSize: '0.75rem',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      + {c}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -485,7 +584,7 @@ export default function Home() {
             </div>
 
             <div className="data-strip reveal in">
-              <div className="data-cell"><div className="data-cell-label">Reviews</div><div className="data-cell-value">{parseInt(votes || "0").toLocaleString('en-IN')}</div><div className="data-cell-sub">Total votes</div></div>
+              <div className="data-cell"><div className="data-cell-label">Location</div><div className="data-cell-value">{loc || 'Selected area'}</div><div className="data-cell-sub">Target neighbourhood</div></div>
               <div className="data-cell"><div className="data-cell-label">Cost for two</div><div className="data-cell-value">₹{parseInt(cost || "0").toLocaleString('en-IN')}</div><div className="data-cell-sub">Approx. per visit</div></div>
               <div className="data-cell"><div className="data-cell-label">Online orders</div><div className="data-cell-value">{online}</div><div className="data-cell-sub">Available</div></div>
               <div className="data-cell"><div className="data-cell-label">Table booking</div><div className="data-cell-value">{booking}</div><div className="data-cell-sub">Available</div></div>
@@ -506,64 +605,121 @@ export default function Home() {
             <div className="factors-section reveal in">
                <div className="factor-block" data-num="01">
                  <div className="factor-header">
-                   <div className="factor-name">MARKET TRACTION</div>
-                   <div className="factor-pct" style={{ color: '#c1df1f' }}>{Math.min(100, resultScore + (parseInt(votes)>500 ? 15 : 0))}</div>
+                   <div className="factor-name">CUISINE HISTORICAL SUCCESS RATE</div>
+                   <div className="factor-pct" style={{ color: '#c1df1f' }}>{marketBreakdown ? `${marketBreakdown.cuisine_success_rate}%` : '--'}</div>
                  </div>
-                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#c1df1f', width: `${Math.min(100, resultScore + (parseInt(votes)>500 ? 15 : 0))}%` }}></div></div>
-                 <div className="factor-note-text">Based on online presence and review volume against area averages.</div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#c1df1f', width: `${marketBreakdown ? Math.min(100, marketBreakdown.cuisine_success_rate) : 0}%` }}></div></div>
+                 <div className="factor-note-text">Historical proportion of successful restaurants serving {primaryCuisine || 'this cuisine'} across the dataset.</div>
                </div>
                <div className="factor-block" data-num="02">
                  <div className="factor-header">
-                   <div className="factor-name">PRICING EFFICIENCY</div>
-                   <div className="factor-pct" style={{ color: '#ae8e1c' }}>{Math.max(0, resultScore + (parseInt(cost)<800 ? 10 : -10))}</div>
+                   <div className="factor-name">LOCATION MARKET SUCCESS RATE</div>
+                   <div className="factor-pct" style={{ color: '#ae8e1c' }}>{marketBreakdown ? `${marketBreakdown.location_success_rate}%` : '--'}</div>
                  </div>
-                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#ae8e1c', width: `${Math.max(0, Math.min(100, resultScore + (parseInt(cost)<800 ? 10 : -10)))}%` }}></div></div>
-                 <div className="factor-note-text">Comparison of average cost against the expected willingness to pay for these cuisines.</div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#ae8e1c', width: `${marketBreakdown ? Math.min(100, marketBreakdown.location_success_rate) : 0}%` }}></div></div>
+                 <div className="factor-note-text">Historical benchmark success rate of restaurants operating specifically in {loc || 'this area'}.</div>
                </div>
                <div className="factor-block" data-num="03">
                  <div className="factor-header">
-                   <div className="factor-name">CHANNEL STRATEGY</div>
-                   <div className="factor-pct" style={{ color: '#9b3d12' }}>{Math.max(0, Math.min(100, resultScore + (online === 'Yes' ? 15 : -15)))}</div>
+                   <div className="factor-name">AREA HISTORICAL SENTIMENT</div>
+                   <div className="factor-pct" style={{ color: '#9b3d12' }}>{marketBreakdown ? `${marketBreakdown.location_sentiment > 0 ? '+' : ''}${marketBreakdown.location_sentiment}` : '--'}</div>
                  </div>
-                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#9b3d12', width: `${Math.max(0, Math.min(100, resultScore + (online === 'Yes' ? 15 : -15)))}%` }}></div></div>
-                 <div className="factor-note-text">Online ordering accessibility influences revenue velocity.</div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#9b3d12', width: `${marketBreakdown ? Math.min(100, Math.max(0, (marketBreakdown.location_sentiment + 1) * 50)) : 0}%` }}></div></div>
+                 <div className="factor-note-text">Vader sentiment score (-1.0 to +1.0) extracted from past customer reviews in {loc || 'this neighbourhood'}.</div>
                </div>
                <div className="factor-block" data-num="04">
                  <div className="factor-header">
-                   <div className="factor-name">LOCATION VIABILITY</div>
-                   <div className="factor-pct" style={{ color: '#823200' }}>{Math.max(0, resultScore - 4)}</div>
+                   <div className="factor-name">PRICE-TIER COMPETITORS</div>
+                   <div className="factor-pct" style={{ color: '#823200' }}>{marketBreakdown ? marketBreakdown.price_bracket_competition : '--'}</div>
                  </div>
-                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#823200', width: `${Math.max(0, Math.min(100, resultScore - 4))}%` }}></div></div>
-                 <div className="factor-note-text">Analysis of competition density in the specified neighbourhood.</div>
+                 <div className="factor-bar-outer"><div className="factor-bar-inner" style={{ background: '#823200', width: `${marketBreakdown ? Math.min(100, (marketBreakdown.price_bracket_competition / 300) * 100) : 0}%` }}></div></div>
+                 <div className="factor-note-text">Total competing restaurants operating in {loc || 'the target area'} within the ₹{cost || '0'} price bracket.</div>
                </div>
             </div>
 
+            {/* SHAP EXPLAINABILITY BREAKDOWN */}
+            {shapExplanation.length > 0 && resultVal !== null && (
+              <div className="shap-section reveal in" style={{ margin: '3rem 0', background: 'rgba(101,13,27,0.4)', border: '1px solid rgba(174,142,28,0.3)', borderRadius: 8, padding: '1.8rem' }}>
+                <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.4rem', color: '#f5ede0', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  MODEL ATTRIBUTION DRIVERS (SHAP EXPLAINABILITY)
+                </div>
+                <div style={{ fontSize: '0.88rem', color: 'rgba(245,237,224,0.7)', margin: '0.4rem 0 1.5rem 0' }}>
+                  Baseline model expectation is <strong>{baseValue}%</strong>. Here is how your specific inputs pushed your final prediction to <strong>{(resultVal * 100).toFixed(1)}%</strong>:
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '0.85rem' }}>
+                  {shapExplanation.map((item) => (
+                    <div 
+                      key={item.feature} 
+                      style={{ 
+                        background: 'rgba(0,0,0,0.35)', 
+                        border: `1px solid ${item.impact >= 0 ? 'rgba(193,223,31,0.3)' : 'rgba(255,107,107,0.3)'}`, 
+                        borderRadius: 6, 
+                        padding: '0.85rem 1.1rem', 
+                        display: 'flex', 
+                        justifyContent: 'space-between', 
+                        alignItems: 'center' 
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '0.88rem', color: '#f5ede0', fontWeight: 600 }}>{item.name}</div>
+                        <div style={{ fontSize: '0.73rem', color: 'rgba(245,237,224,0.45)', fontFamily: 'monospace', marginTop: '0.15rem' }}>{item.feature}</div>
+                      </div>
+                      <div style={{ 
+                        fontSize: '1rem', 
+                        fontWeight: 700, 
+                        color: item.impact >= 0 ? '#c1df1f' : '#ff6b6b',
+                        background: item.impact >= 0 ? 'rgba(193,223,31,0.1)' : 'rgba(255,107,107,0.1)',
+                        padding: '0.25rem 0.6rem',
+                        borderRadius: 4,
+                        border: `1px solid ${item.impact >= 0 ? 'rgba(193,223,31,0.2)' : 'rgba(255,107,107,0.2)'}`
+                      }}>
+                        {item.impact >= 0 ? `+${item.impact}%` : `${item.impact}%`}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="playbook-section reveal in">
                <div className="playbook-left">
-                  <div className="playbook-eyebrow">Action plan</div>
-                  <div className="playbook-title">YOUR PLAY BOOK</div>
-                  <div className="playbook-subtitle">Three targeted moves to improve your restaurant's success probability, ranked by impact.</div>
+                  <div className="playbook-eyebrow">Action plan (Rule-Based Synthesis)</div>
+                  <div className="playbook-title">YOUR PLAYBOOK</div>
+                  <div className="playbook-subtitle">Strategic recommendations synthesized from model feature inputs & area benchmarks.</div>
                </div>
                <div className="playbook-right">
                   <div className="tip-row show">
                      <div className="tip-num">01</div>
                      <div className="tip-content">
-                        <div className="tip-title-text">Optimize your reach channels</div>
-                        <div className="tip-desc">Given your price tier of ₹{cost || '0'} for two, ensuring seamless discoverability can boost margins.</div>
+                        <div className="tip-title-text">Channel & Order Strategy</div>
+                        <div className="tip-desc">
+                          {online === 'Yes' 
+                            ? `Online ordering is enabled for ₹${cost || '0'} cost tier. In ${loc || 'the area'}, delivery expands your reach beyond foot traffic.` 
+                            : `Consider enabling online delivery. In ${loc || 'this area'}, delivery channels significantly expand market reach.`}
+                        </div>
                      </div>
                   </div>
                   <div className="tip-row show">
                      <div className="tip-num">02</div>
                      <div className="tip-content">
-                        <div className="tip-title-text">Defend against location competition</div>
-                        <div className="tip-desc">The {loc || 'specified'} area has high density. Your {cuisines.split(',')[0]} signature dishes must be actively promoted.</div>
+                        <div className="tip-title-text">Price Bracket Positioning</div>
+                        <div className="tip-desc">
+                          {marketBreakdown 
+                            ? `You face ${marketBreakdown.price_bracket_competition} direct price-tier competitors in ${loc || 'this area'}. Differentiation in menu pricing is crucial.` 
+                            : `Ensure your pricing matches competitor benchmarks in ${loc || 'this area'}.`}
+                        </div>
                      </div>
                   </div>
                   <div className="tip-row show">
                      <div className="tip-num">03</div>
                      <div className="tip-content">
-                        <div className="tip-title-text">Leverage customer insights</div>
-                        <div className="tip-desc">Track which dishes perform best and adapt your menu quarterly to stay ahead of local trends.</div>
+                        <div className="tip-title-text">Cuisine Market Alignment</div>
+                        <div className="tip-desc">
+                          {marketBreakdown 
+                            ? `${primaryCuisine || 'Your cuisine'} has a ${marketBreakdown.cuisine_success_rate}% historical success benchmark across Bangalore, while ${loc || 'this area'} has a sentiment score of ${marketBreakdown.location_sentiment}.` 
+                            : `Focus on signature items that fit local customer preferences.`}
+                        </div>
                      </div>
                   </div>
                </div>
