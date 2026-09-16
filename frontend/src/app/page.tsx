@@ -62,6 +62,15 @@ export default function Home() {
   const [isPromising, setIsPromising] = useState<boolean | null>(null);
   const [optimalThreshold, setOptimalThreshold] = useState<number>(0.40);
   const [baseValue, setBaseValue] = useState<number>(50.0);
+  const [confidence, setConfidence] = useState<string>('high');
+  const [dataSource, setDataSource] = useState<string>('historical_training_data');
+  const [liveCompetition, setLiveCompetition] = useState<{
+    live_competitor_count: number;
+    sample_names: string[];
+    avg_rating: number;
+    status: string;
+  } | null>(null);
+
   const [marketContext, setMarketContext] = useState<{
     city: string;
     location: string;
@@ -82,7 +91,7 @@ export default function Home() {
   const tickerItems = [
     'Multi-city coverage: Mumbai, Bangalore, Delhi NCR & more',
     'Zero target-leakage pre-launch AI model',
-    '60% of restaurants fail in year one',
+    'Live Google Places fallback & sentiment integration',
     'Location & market fit drive 50%+ of outcomes',
     'Know your success odds before signing a lease'
   ];
@@ -161,6 +170,7 @@ export default function Home() {
   const handlePredict = async () => {
     setErrorMsg('');
     setResultVal(null);
+    setLiveCompetition(null);
     if (!name || !cost || !loc || !primaryCuisine) {
       setErrorMsg('Please fill in all required fields marked with *');
       return;
@@ -192,6 +202,9 @@ export default function Home() {
          setResultVal(prob);
          setIsPromising(data.is_promising ?? (prob >= 0.40));
          setOptimalThreshold(data.optimal_threshold || 0.40);
+         if (data.confidence) setConfidence(data.confidence);
+         if (data.data_source) setDataSource(data.data_source);
+         if (data.live_competition) setLiveCompetition(data.live_competition);
          if (data.base_value !== undefined) setBaseValue(data.base_value);
          if (data.market_context) setMarketContext(data.market_context);
          if (data.insights) setInsights(data.insights);
@@ -582,6 +595,14 @@ export default function Home() {
                   <div className="s-pill">{loc}, {city}</div>
                   <div className="s-pill">₹{cost || '0'} for two</div>
                   <div className="s-pill">{online === 'Yes' ? 'Online orders' : 'Dine-in only'}</div>
+                  <div className="s-pill" style={{ 
+                    background: confidence === 'high' ? 'rgba(193,223,31,0.15)' : confidence === 'medium' ? 'rgba(174,142,28,0.2)' : 'rgba(155,61,18,0.25)',
+                    color: confidence === 'high' ? '#c1df1f' : confidence === 'medium' ? '#ffd700' : '#ff6b6b',
+                    borderColor: confidence === 'high' ? 'rgba(193,223,31,0.4)' : confidence === 'medium' ? 'rgba(174,142,28,0.5)' : 'rgba(155,61,18,0.5)',
+                    fontWeight: 600
+                  }}>
+                    {confidence === 'high' ? '🟢 High Confidence (Historical Data)' : confidence === 'medium' ? '🟡 Medium Confidence (Google Places Live)' : '🔴 Low Confidence (Baseline)'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -605,9 +626,39 @@ export default function Home() {
               <div className="data-cell">
                 <div className="data-cell-label">Price Competition</div>
                 <div className="data-cell-value">{marketContext?.price_bracket_competition || 0}</div>
-                <div className="data-cell-sub">Same-tier competitors</div>
+                <div className="data-cell-sub">{dataSource === 'live_google_places' ? 'Live Google Places count' : 'Same-tier competitors'}</div>
               </div>
             </div>
+
+            {liveCompetition && (
+              <div className="reveal in" style={{
+                margin: '1.5rem 3rem 0',
+                padding: '1.2rem 1.5rem',
+                background: 'rgba(174,142,28,0.12)',
+                border: '1px solid rgba(174,142,28,0.35)',
+                borderRadius: '8px',
+                color: '#f5ede0'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.8rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, fontSize: '0.95rem', letterSpacing: '0.05em', color: '#c1df1f' }}>
+                    <span>🌐</span> GOOGLE PLACES LIVE MARKET INTELLIGENCE
+                  </div>
+                  <div style={{ background: 'rgba(193,223,31,0.15)', color: '#c1df1f', padding: '0.25rem 0.65rem', borderRadius: '4px', fontSize: '0.82rem', fontWeight: 600, border: '1px solid rgba(193,223,31,0.3)' }}>
+                    {liveCompetition.avg_rating > 0 ? `Avg Competitor Rating: ${liveCompetition.avg_rating} ★` : 'Live Benchmark Active'}
+                  </div>
+                </div>
+                <div style={{ fontSize: '0.88rem', color: 'rgba(245,237,224,0.85)', marginBottom: '0.75rem' }}>
+                  Found <strong>{liveCompetition.live_competitor_count}</strong> active competitors on Google Maps serving <em>{primaryCuisine}</em> in <em>{loc}, {city}</em>:
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  {liveCompetition.sample_names.map((n, idx) => (
+                    <span key={idx} style={{ background: 'rgba(0,0,0,0.5)', padding: '0.3rem 0.75rem', borderRadius: '12px', fontSize: '0.82rem', border: '1px solid rgba(245,237,224,0.2)', color: '#f5ede0' }}>
+                      {n}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* MINI TICKER */}
             <div className="mini-ticker">

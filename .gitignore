@@ -16,11 +16,18 @@ Datasets/
 *.pkl
 newModels/*.pkl
 
+# Environment Variables & API Keys / Secrets
+.env
+.env.*
+*.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
 # Frontend & Node
 frontend/node_modules/
 frontend/.next/
 frontend/out/
 frontend/build/
 .ds_store
-.env
-.env.local

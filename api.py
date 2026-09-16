@@ -1,16 +1,21 @@
 import sys
 import os
+import time
+import functools
+from pathlib import Path
+from typing import Optional, Dict, List
 
 import pandas as pd
 import joblib
+import numpy as np
+import shap
+import googlemaps
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
-from pathlib import Path
-import numpy as np
-from typing import Optional, Dict, List
 
-import shap
+load_dotenv()
 
 app = FastAPI(title="ProfitPlate Multi-City API")
 
@@ -23,6 +28,110 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Google Places Client & In-Memory Cache
+GOOGLE_PLACES_API_KEY = os.getenv("GOOGLE_PLACES_API_KEY")
+gmaps_client = None
+if GOOGLE_PLACES_API_KEY:
+    try:
+        gmaps_client = googlemaps.Client(key=GOOGLE_PLACES_API_KEY)
+        print("Google Places API client initialized successfully.")
+    except Exception as e:
+        print(f"Could not initialize Google Places API client: {e}")
+
+_places_cache = {}
+CACHE_TTL = 86400  # 24 hours
+
+def cached_places_call(key: str, fetch_fn):
+    now = time.time()
+    if key in _places_cache and (now - _places_cache[key][1]) < CACHE_TTL:
+        return _places_cache[key][0]
+    result = fetch_fn()
+    _places_cache[key] = (result, now)
+    return result
+
+def estimate_from_live_rating(avg_rating: float) -> float:
+    if avg_rating <= 0:
+        return 0.45
+    clamped = max(3.0, min(5.0, avg_rating))
+    return round(0.30 + (clamped - 3.0) * (0.45 / 2.0), 4)
+
+def get_live_competition(location_name: str, cuisine: str, city: str = "Mumbai", radius_m: int = 1000):
+    if not gmaps_client:
+        return {
+            "live_competitor_count": 0,
+            "sample_names": [],
+            "avg_rating": 0.0,
+            "status": "API_KEY_MISSING"
+        }
+    
+    cache_key = f"comp_{city}_{location_name}_{cuisine}_{radius_m}".lower()
+
+    def _fetch():
+        try:
+            query = f"{cuisine} restaurants near {location_name} {city}"
+            results = gmaps_client.places(query=query)
+            places = results.get('results', [])
+            
+            ratings = [p.get('rating', 0) for p in places if p.get('rating') is not None]
+            avg_rating = round(sum(ratings) / len(ratings), 2) if ratings else 0.0
+            
+            return {
+                "live_competitor_count": len(places),
+                "sample_names": [p.get('name', 'Unknown') for p in places[:5]],
+                "avg_rating": avg_rating,
+                "status": "OK"
+            }
+        except Exception as e:
+            print(f"Error fetching live competition from Google Places: {e}")
+            return {
+                "live_competitor_count": 0,
+                "sample_names": [],
+                "avg_rating": 0.0,
+                "status": f"ERROR: {e}"
+            }
+
+    return cached_places_call(cache_key, _fetch)
+
+def get_live_sentiment(location_name: str, cuisine: str, city: str = "Mumbai"):
+    if not gmaps_client:
+        return None
+    
+    cache_key = f"sent_{city}_{location_name}_{cuisine}".lower()
+
+    def _fetch():
+        try:
+            query = f"{cuisine} restaurants in {location_name} {city}"
+            results = gmaps_client.places(query=query)
+            
+            review_texts = []
+            for place in results.get('results', [])[:3]:
+                place_id = place.get('place_id')
+                if not place_id:
+                    continue
+                try:
+                    details = gmaps_client.place(place_id=place_id, fields=['reviews'])
+                    reviews = details.get('result', {}).get('reviews', [])
+                    for r in reviews[:3]:
+                        text = r.get('text')
+                        if text:
+                            review_texts.append(text)
+                except Exception as inner_e:
+                    print(f"Error fetching reviews for place {place_id}: {inner_e}")
+            
+            if not review_texts:
+                return None
+            
+            # Returns honest sample review count and availability
+            return {
+                "reviews_analyzed": len(review_texts),
+                "sample_reviews": review_texts[:3]
+            }
+        except Exception as e:
+            print(f"Error in get_live_sentiment: {e}")
+            return None
+
+    return cached_places_call(cache_key, _fetch)
 
 def load_model_and_artifacts():
     model_path = MODEL_DIR / 'zomato_rf_model.pkl'
@@ -91,6 +200,7 @@ def read_root():
         "status": "online",
         "message": "ProfitPlate Multi-City Restaurant Success Prediction API",
         "model_loaded": model is not None,
+        "places_api_connected": gmaps_client is not None,
         "supported_cities": list(le_city.classes_) if le_city else []
     }
 
@@ -117,6 +227,17 @@ def get_metadata():
         "rest_types": sorted(le_rest.classes_.tolist()),
         "optimal_threshold": 0.40
     }
+
+@app.get("/places/nearby")
+def get_places_nearby(location: str, cuisine: str, city: str = "Mumbai"):
+    return get_live_competition(location_name=location, cuisine=cuisine, city=city)
+
+@app.get("/places/sentiment")
+def get_places_sentiment_endpoint(location: str, cuisine: str, city: str = "Mumbai"):
+    res = get_live_sentiment(location_name=location, cuisine=cuisine, city=city)
+    if res is None:
+        return {"status": "NO_DATA", "message": "No reviews found on Google Places for this combination."}
+    return {"status": "OK", "data": res}
 
 @app.post("/predict")
 def predict_success(req: PredictionRequest):
@@ -162,8 +283,32 @@ def predict_success(req: PredictionRequest):
     cuisine_lookup = market_context.get('cuisine_lookup', {})
     comp_lookup = market_context.get('competition_lookup', {})
 
-    location_avg_success_rate = float(loc_lookup.get((city, location), city_prior))
-    cuisine_avg_success_rate = float(cuisine_lookup.get((city, primary_cuisine), city_prior))
+    cuisine_found = (city, primary_cuisine) in cuisine_lookup
+    location_found = (city, location) in loc_lookup
+
+    used_live_data = False
+    live_info = None
+
+    if not cuisine_found:
+        live = get_live_competition(location, primary_cuisine, city=city)
+        if live.get("live_competitor_count", 0) > 0:
+            cuisine_avg_success_rate = estimate_from_live_rating(live["avg_rating"])
+            used_live_data = True
+            live_info = live
+        else:
+            cuisine_avg_success_rate = city_prior
+    else:
+        cuisine_avg_success_rate = float(cuisine_lookup[(city, primary_cuisine)])
+
+    if not location_found:
+        if not live_info:
+            live = get_live_competition(location, primary_cuisine, city=city)
+            if live.get("live_competitor_count", 0) > 0:
+                live_info = live
+                used_live_data = True
+        location_avg_success_rate = city_prior
+    else:
+        location_avg_success_rate = float(loc_lookup[(city, location)])
 
     if cost_clean < 300:
         price_bucket = 0
@@ -177,6 +322,13 @@ def predict_success(req: PredictionRequest):
         price_bucket = 4
 
     price_bracket_competition = float(comp_lookup.get((city, location, price_bucket), 0))
+
+    if price_bracket_competition == 0 and live_info and live_info.get("live_competitor_count", 0) > 0:
+        price_bracket_competition = float(live_info["live_competitor_count"])
+        used_live_data = True
+
+    confidence = "high" if (cuisine_found and location_found) else ("medium" if used_live_data else "low")
+    data_source = "live_google_places" if used_live_data else "historical_training_data"
 
     feature_dict = {
         'city_enc': city_enc,
@@ -242,10 +394,15 @@ def predict_success(req: PredictionRequest):
     if price_bracket_competition > 20:
         negative_factors.append(f"High competition density ({int(price_bracket_competition)} existing restaurants in this price bracket)")
 
+    if used_live_data and live_info:
+        positive_factors.append(f"Google Places Live Benchmark: {live_info.get('live_competitor_count', 0)} nearby competitors (Avg Rating: {live_info.get('avg_rating', 0)})")
+
     return {
         "success_probability": round(prob, 4),
         "is_promising": is_promising,
         "optimal_threshold": optimal_threshold,
+        "confidence": confidence,
+        "data_source": data_source,
         "base_value": round(base_value * 100, 2),
         "market_context": {
             "city": city,
@@ -255,6 +412,7 @@ def predict_success(req: PredictionRequest):
             "cuisine_avg_success_rate": round(cuisine_avg_success_rate, 4),
             "price_bracket_competition": int(price_bracket_competition)
         },
+        "live_competition": live_info,
         "insights": {
             "positive_factors": positive_factors if positive_factors else ["Optimal cost structure for local demographic"],
             "negative_factors": negative_factors if negative_factors else ["Ensure marketing & unique menu positioning"]
@@ -262,3 +420,4 @@ def predict_success(req: PredictionRequest):
         "shap_values": shap_values_dict,
         "feature_contributions": shap_values_dict
     }
+
