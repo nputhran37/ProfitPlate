@@ -125,10 +125,7 @@ def predict_success(req: PredictionRequest):
     
     city = req.city.strip() if req.city else "Bangalore"
     location = req.location.strip()
-    primary_cuisine = req.primary_cuisine.strip() if req.primary_cuisine else "North Indian"
-    if req.cuisines and req.cuisines.strip():
-        primary_cuisine = req.cuisines.split(',')[0].strip()
-
+    primary_cuisine = req.primary_cuisine.strip() if (req.primary_cuisine and req.primary_cuisine.strip()) else (req.cuisines.split(',')[0].strip() if req.cuisines else "North Indian")
     num_cuisines = split_count(req.cuisines) if req.cuisines else 1
 
     city_enc = encode_label(le_city, city)

@@ -1,5 +1,5 @@
-# !pip install streamlit pandas scikit-learn joblib
-
+import sys
+import os
 from pathlib import Path
 
 import joblib
@@ -7,157 +7,176 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+import shap
+
 MODEL_DIR = Path(__file__).resolve().parent / "newModels"
 
-
-# Load the trained model, feature columns, and label encoders.
-@st.cache_resource
 @st.cache_resource
 def load_model_assets():
     model_path = MODEL_DIR / "zomato_rf_model.pkl"
-    if not model_path.exists():
-        model_path = MODEL_DIR / "zomato_rf_model (1).pkl"
-
     columns_path = MODEL_DIR / "model_columns.pkl"
-    if not columns_path.exists():
-        columns_path = MODEL_DIR / "model_columns (1).pkl"
-
     market_context_path = MODEL_DIR / "market_context.pkl"
+
     if not market_context_path.exists():
         market_context_path = Path(__file__).resolve().parent / "market_context.pkl"
 
     model = joblib.load(model_path)
     columns = joblib.load(columns_path)
+    le_city = joblib.load(MODEL_DIR / "le_city.pkl")
     le_location = joblib.load(MODEL_DIR / "le_location.pkl")
     le_cuisine = joblib.load(MODEL_DIR / "le_cuisine.pkl")
     le_rest = joblib.load(MODEL_DIR / "le_rest.pkl")
     market_context = joblib.load(market_context_path) if market_context_path.exists() else {}
-    return model, columns, le_location, le_cuisine, le_rest, market_context
+    return model, columns, le_city, le_location, le_cuisine, le_rest, market_context
 
+final_rf_model, model_feature_columns, le_city, le_location, le_cuisine, le_rest, market_context = load_model_assets()
 
-final_rf_model, model_feature_columns, le_location, le_cuisine, le_rest, market_context = load_model_assets()
+@st.cache_resource
+def get_shap_explainer(_model):
+    try:
+        return shap.TreeExplainer(_model)
+    except Exception as e:
+        st.write("Could not load SHAP explainer:", e)
+        return None
 
+explainer = get_shap_explainer(final_rf_model)
 
 def encode_label(encoder, value):
-    value = str(value)
-    if hasattr(encoder, "classes_") and value in encoder.classes_:
-        return int(encoder.transform([value])[0])
+    val_str = str(value).strip()
+    if hasattr(encoder, "classes_") and val_str in encoder.classes_:
+        return int(encoder.transform([val_str])[0])
     return 0
-
 
 def split_count(text):
     if not text:
-        return 0
-    return len([item.strip() for item in text.split(',') if item.strip()])
+        return 1
+    return len([item.strip() for item in str(text).split(',') if item.strip()])
 
-def predict_restaurant_success(
-    online_order_str, book_table_str, votes, cost_for_two, 
-    location_str, cuisines_str, dish_liked_str, rest_type_str, primary_cuisine_str,
-    model, feature_columns
-):
-    online_order = 1 if online_order_str.lower() == 'yes' else 0
-    book_table = 1 if book_table_str.lower() == 'yes' else 0
-    cost_log = np.log1p(max(cost_for_two, 0))
-    num_cuisines = split_count(cuisines_str)
+st.set_page_config(page_title="ProfitPlate - Multi-City Predictor", layout="wide")
+st.title('🍽️ ProfitPlate - Multi-City Pre-Launch Restaurant Predictor')
+st.markdown("Zero-target-leakage pre-launch feasibility analysis for **Tier-1 Indian Metros** (Mumbai, Bangalore, Delhi NCR, Hyderabad, Chennai, Pune).")
 
-    loc = str(location_str).strip()
-    primary_c = str(primary_cuisine_str).strip() if primary_cuisine_str else (cuisines_str.split(',')[0].strip() if cuisines_str else 'Unknown')
-    cost = max(cost_for_two, 0)
+# Load city locations hierarchy
+dataset_path = Path(__file__).resolve().parent / "Datasets" / "unified_restaurants.csv"
+city_locations = {}
+if dataset_path.exists():
+    df_uni = pd.read_csv(dataset_path)
+    for city_name, group in df_uni.groupby('city'):
+        city_locations[city_name] = sorted(group['location'].dropna().unique().tolist())
+else:
+    for city_name in le_city.classes_:
+        city_locations[city_name] = sorted(le_location.classes_.tolist())
 
-    if cost <= 300:
+st.sidebar.header('1. City & Location Setup')
+
+with st.sidebar:
+    selected_city = st.selectbox('Target City', sorted(list(le_city.classes_)), index=0)
+    avail_locations = city_locations.get(selected_city, sorted(list(le_location.classes_)))
+    selected_location = st.selectbox(f'Neighborhood Location ({selected_city})', avail_locations)
+
+    st.sidebar.header('2. Concept & Operational Setup')
+    selected_primary_cuisine = st.selectbox('Primary Cuisine', sorted(list(le_cuisine.classes_)))
+    selected_rest_type = st.selectbox('Restaurant Type', sorted(list(le_rest.classes_)))
+    cost_for_two = st.slider('Approximate Cost for Two (₹)', 100, 5000, 600, step=50)
+
+    online_order_str = st.radio('Online Ordering Available?', ('Yes', 'No'))
+    book_table_str = st.radio('Table Booking Available?', ('Yes', 'No'))
+    is_pure_veg_str = st.radio('Pure Vegetarian Option?', ('No', 'Yes'))
+
+if st.sidebar.button('🚀 Predict Pre-Launch Success', type="primary"):
+    cost_clean = max(cost_for_two, 1.0)
+    cost_log = float(np.log1p(cost_clean))
+
+    oo_str = str(online_order_str).strip().lower()
+    online_order_yes = 1 if oo_str in ['yes', '1', 'true'] else 0
+    online_order_known = 1
+
+    bt_str = str(book_table_str).strip().lower()
+    book_table_yes = 1 if bt_str in ['yes', '1', 'true'] else 0
+    book_table_known = 1
+
+    is_pure_veg = 1 if is_pure_veg_str == 'Yes' else 0
+
+    global_mean = market_context.get('global_mean', 0.4779)
+    city_means = market_context.get('city_means', {})
+    city_prior = city_means.get(selected_city, global_mean)
+
+    loc_lookup = market_context.get('location_lookup', {})
+    cuisine_lookup = market_context.get('cuisine_lookup', {})
+    comp_lookup = market_context.get('competition_lookup', {})
+
+    loc_success = float(loc_lookup.get((selected_city, selected_location), city_prior))
+    c_success = float(cuisine_lookup.get((selected_city, selected_primary_cuisine), city_prior))
+
+    if cost_clean < 300:
         pb = 0
-    elif cost <= 500:
+    elif cost_clean < 500:
         pb = 1
-    elif cost <= 800:
+    elif cost_clean < 800:
         pb = 2
-    elif cost <= 1200:
+    elif cost_clean < 1200:
         pb = 3
     else:
         pb = 4
 
-    loc_success = market_context.get('location_success_dict', {}).get(loc, market_context.get('global_success_mean', 0.5))
-    c_success = market_context.get('cuisine_success_dict', {}).get(primary_c, market_context.get('global_success_mean', 0.5))
-    loc_sentiment = market_context.get('location_sentiment_dict', {}).get(loc, market_context.get('global_sentiment_mean', 0.5))
-    pb_comp = market_context.get('price_competition_dict', {}).get((loc, pb), 1)
+    pb_comp = float(comp_lookup.get((selected_city, selected_location, pb), 0))
 
     data = {
-        'online_order': online_order,
-        'book_table': book_table,
+        'city_enc': encode_label(le_city, selected_city),
+        'location_enc': encode_label(le_location, selected_location),
+        'primary_cuisine_enc': encode_label(le_cuisine, selected_primary_cuisine),
+        'rest_type_enc': encode_label(le_rest, selected_rest_type),
         'cost_log': cost_log,
-        'num_cuisines': num_cuisines,
-        'location_enc': encode_label(le_location, loc),
-        'rest_type_enc': encode_label(le_rest, rest_type_str),
-        'primary_cuisine_enc': encode_label(le_cuisine, primary_c),
+        'num_cuisines': 1,
+        'book_table_yes': book_table_yes,
+        'book_table_known': book_table_known,
+        'online_order_yes': online_order_yes,
+        'online_order_known': online_order_known,
+        'is_pure_veg': is_pure_veg,
         'location_avg_success_rate': loc_success,
         'cuisine_avg_success_rate': c_success,
-        'location_avg_sentiment': loc_sentiment,
         'price_bracket_competition': pb_comp
     }
 
-    # Initialize a DataFrame for prediction with all feature columns from training data, set to 0
-    input_df = pd.DataFrame(0, index=[0], columns=feature_columns)
+    input_df = pd.DataFrame([data])[model_feature_columns]
+    probability = float(final_rf_model.predict_proba(input_df)[:, 1][0])
+    is_promising = probability >= 0.40
 
-    # Populate the known features
-    for key, value in data.items():
-        if key in input_df.columns:
-            input_df[key] = value
+    st.subheader(f'Prediction Report for Concept in {selected_location}, {selected_city}:')
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        st.metric(label="Predicted Success Probability", value=f"{probability:.1%}")
+    with col2:
+        if is_promising:
+            st.success("✓ HIGH PROBABILITY PRE-LAUNCH CONCEPT")
+        else:
+            st.warning("⚠ HIGH RISK / CHALLENGING MARKET FIT")
 
-    success_probability = model.predict_proba(input_df)[:, 1][0]
-    return success_probability
+    st.markdown("---")
+    st.subheader("📊 Market Context Benchmarks")
+    mcol1, mcol2, mcol3 = st.columns(3)
+    mcol1.metric("Neighborhood Baseline", f"{loc_success:.1%}")
+    mcol2.metric("Cuisine Baseline", f"{c_success:.1%}")
+    mcol3.metric("Price Competition", f"{int(pb_comp)} restaurants")
 
-# Streamlit app layout
-st.set_page_config(page_title="Restaurant Success Predictor", layout="wide")
-st.title('🍽️ Restaurant Success Predictor')
-st.markdown("Predict the probability of a restaurant being 'successful' (rate > 3.7) based on its characteristics.")
+    if explainer is not None:
+        st.markdown("---")
+        st.subheader("💡 Model Attribution Drivers (SHAP Explainability)")
+        try:
+            shap_values = explainer.shap_values(input_df)
+            if isinstance(shap_values, list):
+                s_vals = shap_values[1][0]
+            elif len(np.array(shap_values).shape) == 3:
+                s_vals = shap_values[0, :, 1]
+            else:
+                s_vals = shap_values[0]
 
-st.sidebar.header('Restaurant Characteristics')
-
-# User input widgets
-with st.sidebar:
-    name = st.text_input('Restaurant Name', 'My Awesome Eatery')
-    online_order = st.radio('Online Order Available?', ('Yes', 'No'))
-    book_table = st.radio('Table Booking Available?', ('Yes', 'No'))
-    votes = st.slider('Number of Votes', 0, 5000, 150)
-    cost_for_two = st.slider('Approximate Cost for Two People', 100, 5000, 800)
-
-    location = st.selectbox('Location', sorted([str(item) for item in le_location.classes_]))
-    rest_type = st.selectbox('Restaurant Type', sorted([str(item) for item in le_rest.classes_]))
-    primary_cuisine = st.selectbox('Primary Cuisine', sorted([str(item) for item in le_cuisine.classes_]))
-
-    cuisines = st.text_input('Cuisines (comma-separated)', 'North Indian, Italian')
-    dish_liked = st.text_input('Dish Liked (comma-separated)', 'Biryani, Pizza')
-
-
-# Prediction button
-if st.sidebar.button('Predict Success'):
-    # Make prediction
-    probability = predict_restaurant_success(
-        online_order,
-        book_table,
-        votes,
-        float(cost_for_two),
-        location,
-        cuisines,
-        dish_liked,
-        rest_type,
-        primary_cuisine,
-        final_rf_model,
-        model_feature_columns
-    )
-
-    st.subheader(f'Prediction for {name}:')
-    st.metric(label="Probability of Success", value=f"{probability:.2%}")
-
-    if probability > 0.5:
-        st.success(f"This restaurant has a high ({probability:.2%}) probability of being successful!")
-    else:
-        st.warning(f"This restaurant has a lower ({probability:.2%}) probability of being successful. Consider adjustments.")
-
-    st.markdown("""
-    --- 
-    **How to interpret this:**
-    A 'successful' restaurant is defined as one with a rating greater than 3.7.
-    """)
-
-else:
-    st.info("Enter restaurant details in the sidebar and click 'Predict Success' to see the outcome.")
+            shap_df = pd.DataFrame({
+                'Feature': model_feature_columns,
+                'SHAP Impact': s_vals
+            }).sort_values(by='SHAP Impact', ascending=False)
+            
+            st.dataframe(shap_df.style.format({'SHAP Impact': '{:+.4f}'}), use_container_width=True)
+        except Exception as e:
+            st.write("Error computing SHAP values:", e)
