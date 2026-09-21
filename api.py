@@ -24,7 +24,7 @@ MODEL_DIR = Path(__file__).resolve().parent / 'newModels'
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -62,6 +62,7 @@ def get_live_competition(location_name: str, cuisine: str, city: str = "Mumbai",
             "live_competitor_count": 0,
             "sample_names": [],
             "avg_rating": 0.0,
+            "price_level_summary": {},
             "status": "API_KEY_MISSING"
         }
     
@@ -75,11 +76,18 @@ def get_live_competition(location_name: str, cuisine: str, city: str = "Mumbai",
             
             ratings = [p.get('rating', 0) for p in places if p.get('rating') is not None]
             avg_rating = round(sum(ratings) / len(ratings), 2) if ratings else 0.0
+
+            price_levels = {}
+            for p in places:
+                pl = p.get('price_level')
+                pl_key = f"level_{pl}" if pl is not None else "unspecified"
+                price_levels[pl_key] = price_levels.get(pl_key, 0) + 1
             
             return {
                 "live_competitor_count": len(places),
                 "sample_names": [p.get('name', 'Unknown') for p in places[:5]],
                 "avg_rating": avg_rating,
+                "price_level_summary": price_levels,
                 "status": "OK"
             }
         except Exception as e:
@@ -88,6 +96,7 @@ def get_live_competition(location_name: str, cuisine: str, city: str = "Mumbai",
                 "live_competitor_count": 0,
                 "sample_names": [],
                 "avg_rating": 0.0,
+                "price_level_summary": {},
                 "status": f"ERROR: {e}"
             }
 
@@ -282,6 +291,8 @@ def predict_success(req: PredictionRequest):
     loc_lookup = market_context.get('location_lookup', {})
     cuisine_lookup = market_context.get('cuisine_lookup', {})
     comp_lookup = market_context.get('competition_lookup', {})
+    cuisine_format_lookup = market_context.get('cuisine_format_lookup', {})
+    cuisine_format_counts = market_context.get('cuisine_format_counts', {})
 
     cuisine_found = (city, primary_cuisine) in cuisine_lookup
     location_found = (city, location) in loc_lookup
@@ -309,6 +320,17 @@ def predict_success(req: PredictionRequest):
         location_avg_success_rate = city_prior
     else:
         location_avg_success_rate = float(loc_lookup[(city, location)])
+
+    pair_key = (primary_cuisine, req.rest_type)
+    cuisine_format_pair_success_rate = float(cuisine_format_lookup.get(pair_key, global_mean))
+    pair_sample_size = int(cuisine_format_counts.get(pair_key, 0))
+
+    if pair_sample_size == 0:
+        concept_plausibility = "unseen"
+    elif pair_sample_size < 15:
+        concept_plausibility = "rare"
+    else:
+        concept_plausibility = "typical"
 
     if cost_clean < 300:
         price_bucket = 0
@@ -344,7 +366,8 @@ def predict_success(req: PredictionRequest):
         'is_pure_veg': is_pure_veg,
         'location_avg_success_rate': location_avg_success_rate,
         'cuisine_avg_success_rate': cuisine_avg_success_rate,
-        'price_bracket_competition': price_bracket_competition
+        'price_bracket_competition': price_bracket_competition,
+        'cuisine_format_pair_success_rate': cuisine_format_pair_success_rate
     }
 
     input_df = pd.DataFrame([feature_dict])[model_feature_columns]
@@ -378,6 +401,11 @@ def predict_success(req: PredictionRequest):
     positive_factors = []
     negative_factors = []
 
+    if concept_plausibility == "unseen":
+        negative_factors.append(f"Unusual concept pairing ({primary_cuisine} + {req.rest_type} has no historical precedent in training dataset)")
+    elif concept_plausibility == "rare":
+        negative_factors.append(f"Rare concept pairing ({primary_cuisine} + {req.rest_type} seen only {pair_sample_size} times in training data)")
+
     if location_avg_success_rate >= 0.50:
         positive_factors.append(f"High historical success rate in {location}, {city} ({location_avg_success_rate*100:.1f}%)")
     elif location_avg_success_rate < 0.40:
@@ -403,13 +431,17 @@ def predict_success(req: PredictionRequest):
         "optimal_threshold": optimal_threshold,
         "confidence": confidence,
         "data_source": data_source,
+        "concept_plausibility": concept_plausibility,
+        "cuisine_format_sample_size": pair_sample_size,
         "base_value": round(base_value * 100, 2),
         "market_context": {
             "city": city,
             "location": location,
             "primary_cuisine": primary_cuisine,
+            "rest_type": req.rest_type,
             "location_avg_success_rate": round(location_avg_success_rate, 4),
             "cuisine_avg_success_rate": round(cuisine_avg_success_rate, 4),
+            "cuisine_format_pair_success_rate": round(cuisine_format_pair_success_rate, 4),
             "price_bracket_competition": int(price_bracket_competition)
         },
         "live_competition": live_info,

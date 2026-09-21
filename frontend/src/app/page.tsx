@@ -26,9 +26,15 @@ export default function Home() {
   const [metaCuisines, setMetaCuisines] = useState<string[]>([]);
 
   useEffect(() => {
-    fetch("http://127.0.0.1:8000/metadata")
-      .then((res) => res.json())
-      .then((data) => {
+    let isMounted = true;
+    const loadMetadata = async (retries = 4, delay = 1000) => {
+      try {
+        const res = await fetch("http://127.0.0.1:8000/metadata");
+        if (!res.ok) throw new Error(`Server returned HTTP status ${res.status}`);
+        const data = await res.json();
+        
+        if (!isMounted) return;
+        
         if (data.cities) setMetaCities(data.cities);
         if (data.city_locations) setMetaCityLocations(data.city_locations);
         if (data.locations) setMetaLocations(data.locations);
@@ -46,8 +52,19 @@ export default function Home() {
           setPrimaryCuisine(data.cuisines[0]);
           setCuisines(data.cuisines[0]);
         }
-      })
-      .catch((err) => console.error("Could not load metadata", err));
+      } catch (err) {
+        if (!isMounted) return;
+        if (retries > 0) {
+          console.warn(`Could not load metadata from backend (retrying in ${delay}ms...):`, err);
+          setTimeout(() => loadMetadata(retries - 1, delay * 1.5), delay);
+        } else {
+          console.error("Could not load metadata after multiple attempts. Is FastAPI backend running on port 8000?", err);
+        }
+      }
+    };
+
+    loadMetadata();
+    return () => { isMounted = false; };
   }, []);
 
   const handleCityChange = (newCity: string) => {
@@ -64,6 +81,8 @@ export default function Home() {
   const [baseValue, setBaseValue] = useState<number>(50.0);
   const [confidence, setConfidence] = useState<string>('high');
   const [dataSource, setDataSource] = useState<string>('historical_training_data');
+  const [conceptPlausibility, setConceptPlausibility] = useState<string>('typical');
+  const [cuisineFormatSampleSize, setCuisineFormatSampleSize] = useState<number>(0);
   const [liveCompetition, setLiveCompetition] = useState<{
     live_competitor_count: number;
     sample_names: string[];
@@ -91,7 +110,7 @@ export default function Home() {
   const tickerItems = [
     'Multi-city coverage: Mumbai, Bangalore, Delhi NCR & more',
     'Zero target-leakage pre-launch AI model',
-    'Live Google Places fallback & sentiment integration',
+    'Cuisine x Format interaction modeling & plausibility scoring',
     'Location & market fit drive 50%+ of outcomes',
     'Know your success odds before signing a lease'
   ];
@@ -204,6 +223,8 @@ export default function Home() {
          setOptimalThreshold(data.optimal_threshold || 0.40);
          if (data.confidence) setConfidence(data.confidence);
          if (data.data_source) setDataSource(data.data_source);
+         if (data.concept_plausibility) setConceptPlausibility(data.concept_plausibility);
+         if (data.cuisine_format_sample_size !== undefined) setCuisineFormatSampleSize(data.cuisine_format_sample_size);
          if (data.live_competition) setLiveCompetition(data.live_competition);
          if (data.base_value !== undefined) setBaseValue(data.base_value);
          if (data.market_context) setMarketContext(data.market_context);
@@ -239,6 +260,7 @@ export default function Home() {
     'book_table_yes': 'Table Booking Availability',
     'location_avg_success_rate': 'Neighborhood Market Baseline',
     'cuisine_avg_success_rate': 'Cuisine Segment Demand',
+    'cuisine_format_pair_success_rate': 'Cuisine × Format Concept Compatibility',
     'cost_log': 'Price Tier / Cost Structure',
     'price_bracket_competition': 'Price Bracket Competition Density',
     'online_order_yes': 'Online Ordering Availability',
@@ -607,6 +629,30 @@ export default function Home() {
               </div>
             </div>
 
+            {conceptPlausibility !== "typical" && (
+              <div className="reveal in" style={{
+                margin: '1.5rem 3rem 0',
+                padding: '1.1rem 1.5rem',
+                background: 'rgba(255, 107, 107, 0.12)',
+                border: '1px solid rgba(255, 107, 107, 0.4)',
+                borderRadius: '8px',
+                color: '#ff6b6b',
+                fontSize: '0.92rem',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.75rem'
+              }}>
+                <span style={{ fontSize: '1.3rem' }}>⚠️</span>
+                <div>
+                  {conceptPlausibility === "unseen" 
+                    ? `We've never seen "${primaryCuisine} + ${restType}" as a combination in our training dataset — this score reflects general market baselines, not this specific concept pairing.`
+                    : `This cuisine + format combination is rare (only ${cuisineFormatSampleSize} similar restaurants in our training data) — treat this score with extra caution.`
+                  }
+                </div>
+              </div>
+            )}
+
             <div className="data-strip reveal in">
               <div className="data-cell">
                 <div className="data-cell-label">Area Baseline</div>
@@ -624,9 +670,13 @@ export default function Home() {
                 <div className="data-cell-sub">Approx. per visit</div>
               </div>
               <div className="data-cell">
-                <div className="data-cell-label">Price Competition</div>
+                <div className="data-cell-label">Nearby Competition</div>
                 <div className="data-cell-value">{marketContext?.price_bracket_competition || 0}</div>
-                <div className="data-cell-sub">{dataSource === 'live_google_places' ? 'Live Google Places count' : 'Same-tier competitors'}</div>
+                <div className="data-cell-sub">
+                  {dataSource === 'live_google_places' 
+                    ? `Total nearby on Google Maps (all price tiers)` 
+                    : `In ₹${parseInt(cost || "0").toLocaleString('en-IN')} price bracket`}
+                </div>
               </div>
             </div>
 
@@ -648,7 +698,7 @@ export default function Home() {
                   </div>
                 </div>
                 <div style={{ fontSize: '0.88rem', color: 'rgba(245,237,224,0.85)', marginBottom: '0.75rem' }}>
-                  Found <strong>{liveCompetition.live_competitor_count}</strong> active competitors on Google Maps serving <em>{primaryCuisine}</em> in <em>{loc}, {city}</em>:
+                  Found <strong>{liveCompetition.live_competitor_count}</strong> total active competitors on Google Maps for <em>{primaryCuisine}</em> near <em>{loc}, {city}</em> (raw nearby count, all price tiers):
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
                   {liveCompetition.sample_names.map((n, idx) => (

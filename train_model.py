@@ -130,6 +130,31 @@ def main():
         key = (row['city'], row['location'], row['price_bucket'])
         return competition_stats.get(key, 0)
 
+    # D. Cuisine x Restaurant Format Interaction Context: (primary_cuisine, rest_type)
+    pair_stats = df_train.groupby(['primary_cuisine', 'rest_type'])['success'].agg(['count', 'sum']).reset_index()
+    pair_stats_dict = {}
+    for _, row in pair_stats.iterrows():
+        key = (row['primary_cuisine'], row['rest_type'])
+        pair_stats_dict[key] = (row['count'], row['sum'])
+
+    def calc_loo_pair(row, is_train=True):
+        key = (row['primary_cuisine'], row['rest_type'])
+        if key not in pair_stats_dict:
+            return global_mean
+        
+        N, S = pair_stats_dict[key]
+        if is_train:
+            N_eff = N - 1
+            S_eff = S - row['success']
+        else:
+            N_eff = N
+            S_eff = S
+
+        if N_eff <= 0:
+            return global_mean
+
+        return (S_eff + m_weight * global_mean) / (N_eff + m_weight)
+
     # Apply encodings to Train & Test
     df_train['location_avg_success_rate'] = df_train.apply(lambda r: calc_loo_location(r, is_train=True), axis=1)
     df_test['location_avg_success_rate'] = df_test.apply(lambda r: calc_loo_location(r, is_train=False), axis=1)
@@ -139,6 +164,9 @@ def main():
 
     df_train['price_bracket_competition'] = df_train.apply(calc_competition, axis=1)
     df_test['price_bracket_competition'] = df_test.apply(calc_competition, axis=1)
+
+    df_train['cuisine_format_pair_success_rate'] = df_train.apply(lambda r: calc_loo_pair(r, is_train=True), axis=1)
+    df_test['cuisine_format_pair_success_rate'] = df_test.apply(lambda r: calc_loo_pair(r, is_train=False), axis=1)
 
     # 4. Save Market Context Artifacts for API Inference
     # Build clean inference lookup dicts
@@ -154,12 +182,20 @@ def main():
         prior = city_prior if N < MIN_GROUP_SIZE else global_mean
         cuisine_lookup[key] = (S + m_weight * prior) / (N + m_weight)
 
+    cuisine_format_lookup = {}
+    cuisine_format_counts = {}
+    for key, (N, S) in pair_stats_dict.items():
+        cuisine_format_lookup[key] = (S + m_weight * global_mean) / (N + m_weight)
+        cuisine_format_counts[key] = int(N)
+
     market_context_artifact = {
         'global_mean': global_mean,
         'city_means': city_means,
         'location_lookup': loc_lookup,
         'cuisine_lookup': cuisine_lookup,
-        'competition_lookup': competition_stats
+        'competition_lookup': competition_stats,
+        'cuisine_format_lookup': cuisine_format_lookup,
+        'cuisine_format_counts': cuisine_format_counts
     }
     joblib.dump(market_context_artifact, models_dir / "market_context.pkl")
     joblib.dump(market_context_artifact, base_dir / "market_context.pkl")
@@ -179,7 +215,8 @@ def main():
         'is_pure_veg',
         'location_avg_success_rate',
         'cuisine_avg_success_rate',
-        'price_bracket_competition'
+        'price_bracket_competition',
+        'cuisine_format_pair_success_rate'
     ]
 
     print(f"\nTraining Model on Features ({len(feature_columns)} total):")
