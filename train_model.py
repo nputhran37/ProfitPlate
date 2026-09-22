@@ -155,6 +155,41 @@ def main():
 
         return (S_eff + m_weight * global_mean) / (N_eff + m_weight)
 
+    # E. Price Bucket x Restaurant Format Interaction Context: (price_bucket, rest_type)
+    pb_format_stats = df_train.groupby(['price_bucket', 'rest_type'])['success'].agg(['count', 'sum']).reset_index()
+    pb_format_stats_dict = {}
+    for _, row in pb_format_stats.iterrows():
+        key = (int(row['price_bucket']), row['rest_type'])
+        pb_format_stats_dict[key] = (row['count'], row['sum'])
+
+    def calc_loo_pb_format(row, is_train=True):
+        key = (int(row['price_bucket']), row['rest_type'])
+        if key not in pb_format_stats_dict:
+            return global_mean
+        
+        N, S = pb_format_stats_dict[key]
+        if is_train:
+            N_eff = N - 1
+            S_eff = S - row['success']
+        else:
+            N_eff = N
+            S_eff = S
+
+        if N_eff <= 0:
+            return global_mean
+
+        return (S_eff + m_weight * global_mean) / (N_eff + m_weight)
+
+    # F. Empirical Cost Bounds per Format (5th to 95th Percentile)
+    format_cost_ranges = {}
+    for rtype, group in df_train.groupby('rest_type')['cost_for_two']:
+        if len(group) >= 5:
+            q05 = max(100, int(np.round(group.quantile(0.05) / 50.0) * 50))
+            q95 = max(q05 + 200, int(np.round(group.quantile(0.95) / 50.0) * 50))
+        else:
+            q05, q95 = 150, 2000
+        format_cost_ranges[str(rtype)] = {'min': q05, 'max': q95}
+
     # Apply encodings to Train & Test
     df_train['location_avg_success_rate'] = df_train.apply(lambda r: calc_loo_location(r, is_train=True), axis=1)
     df_test['location_avg_success_rate'] = df_test.apply(lambda r: calc_loo_location(r, is_train=False), axis=1)
@@ -168,8 +203,10 @@ def main():
     df_train['cuisine_format_pair_success_rate'] = df_train.apply(lambda r: calc_loo_pair(r, is_train=True), axis=1)
     df_test['cuisine_format_pair_success_rate'] = df_test.apply(lambda r: calc_loo_pair(r, is_train=False), axis=1)
 
+    df_train['price_bucket_x_format_success_rate'] = df_train.apply(lambda r: calc_loo_pb_format(r, is_train=True), axis=1)
+    df_test['price_bucket_x_format_success_rate'] = df_test.apply(lambda r: calc_loo_pb_format(r, is_train=False), axis=1)
+
     # 4. Save Market Context Artifacts for API Inference
-    # Build clean inference lookup dicts
     loc_lookup = {}
     for key, (N, S) in loc_stats_dict.items():
         city_prior = city_means.get(key[0], global_mean)
@@ -188,6 +225,10 @@ def main():
         cuisine_format_lookup[key] = (S + m_weight * global_mean) / (N + m_weight)
         cuisine_format_counts[key] = int(N)
 
+    pb_format_lookup = {}
+    for key, (N, S) in pb_format_stats_dict.items():
+        pb_format_lookup[key] = (S + m_weight * global_mean) / (N + m_weight)
+
     market_context_artifact = {
         'global_mean': global_mean,
         'city_means': city_means,
@@ -195,7 +236,9 @@ def main():
         'cuisine_lookup': cuisine_lookup,
         'competition_lookup': competition_stats,
         'cuisine_format_lookup': cuisine_format_lookup,
-        'cuisine_format_counts': cuisine_format_counts
+        'cuisine_format_counts': cuisine_format_counts,
+        'price_bucket_format_lookup': pb_format_lookup,
+        'format_cost_ranges': format_cost_ranges
     }
     joblib.dump(market_context_artifact, models_dir / "market_context.pkl")
     joblib.dump(market_context_artifact, base_dir / "market_context.pkl")
@@ -216,7 +259,8 @@ def main():
         'location_avg_success_rate',
         'cuisine_avg_success_rate',
         'price_bracket_competition',
-        'cuisine_format_pair_success_rate'
+        'cuisine_format_pair_success_rate',
+        'price_bucket_x_format_success_rate'
     ]
 
     print(f"\nTraining Model on Features ({len(feature_columns)} total):")

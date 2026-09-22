@@ -63,6 +63,8 @@ def get_live_competition(location_name: str, cuisine: str, city: str = "Mumbai",
             "sample_names": [],
             "avg_rating": 0.0,
             "price_level_summary": {},
+            "competitors_places": [],
+            "center_coords": None,
             "status": "API_KEY_MISSING"
         }
     
@@ -78,16 +80,43 @@ def get_live_competition(location_name: str, cuisine: str, city: str = "Mumbai",
             avg_rating = round(sum(ratings) / len(ratings), 2) if ratings else 0.0
 
             price_levels = {}
+            competitors_places = []
+            lats, lngs = [], []
+
             for p in places:
                 pl = p.get('price_level')
                 pl_key = f"level_{pl}" if pl is not None else "unspecified"
                 price_levels[pl_key] = price_levels.get(pl_key, 0) + 1
+
+                loc = p.get('geometry', {}).get('location', {})
+                lat = loc.get('lat')
+                lng = loc.get('lng')
+
+                if lat is not None and lng is not None:
+                    lats.append(lat)
+                    lngs.append(lng)
+                    competitors_places.append({
+                        "name": p.get('name', 'Unknown'),
+                        "rating": p.get('rating', 0.0),
+                        "user_ratings_total": p.get('user_ratings_total', 0),
+                        "address": p.get('formatted_address', p.get('vicinity', '')),
+                        "lat": lat,
+                        "lng": lng,
+                        "price_level": pl
+                    })
             
+            center_coords = {
+                "lat": round(sum(lats) / len(lats), 6),
+                "lng": round(sum(lngs) / len(lngs), 6)
+            } if lats else None
+
             return {
                 "live_competitor_count": len(places),
                 "sample_names": [p.get('name', 'Unknown') for p in places[:5]],
                 "avg_rating": avg_rating,
                 "price_level_summary": price_levels,
+                "competitors_places": competitors_places[:15],
+                "center_coords": center_coords,
                 "status": "OK"
             }
         except Exception as e:
@@ -97,6 +126,8 @@ def get_live_competition(location_name: str, cuisine: str, city: str = "Mumbai",
                 "sample_names": [],
                 "avg_rating": 0.0,
                 "price_level_summary": {},
+                "competitors_places": [],
+                "center_coords": None,
                 "status": f"ERROR: {e}"
             }
 
@@ -228,12 +259,14 @@ def get_metadata():
         for city_name in le_city.classes_:
             city_locations[city_name] = sorted(le_location.classes_.tolist())
 
+    format_cost_ranges = market_context.get('format_cost_ranges', {})
     return {
         "cities": sorted(le_city.classes_.tolist()),
         "city_locations": city_locations,
         "locations": sorted(le_location.classes_.tolist()),
         "cuisines": sorted(le_cuisine.classes_.tolist()),
         "rest_types": sorted(le_rest.classes_.tolist()),
+        "format_cost_ranges": format_cost_ranges,
         "optimal_threshold": 0.40
     }
 
@@ -274,8 +307,13 @@ def predict_success(req: PredictionRequest):
     else:
         online_order_yes, online_order_known = 0, 0
 
+    rest_type_lower = (req.rest_type or '').strip().lower()
+    is_quick_service = any(k in rest_type_lower for k in ['quick bites', 'bakery', 'takeaway', 'delivery', 'beverage', 'kiosk', 'food court', 'sweet shop'])
+
     bt_str = str(req.book_table).strip().lower()
-    if bt_str in ['yes', '1', 'true']:
+    if is_quick_service:
+        book_table_yes, book_table_known = 0, 1
+    elif bt_str in ['yes', '1', 'true']:
         book_table_yes, book_table_known = 1, 1
     elif bt_str in ['no', '0', 'false']:
         book_table_yes, book_table_known = 0, 1
@@ -349,6 +387,9 @@ def predict_success(req: PredictionRequest):
         price_bracket_competition = float(live_info["live_competitor_count"])
         used_live_data = True
 
+    pb_format_lookup = market_context.get('price_bucket_format_lookup', {})
+    price_bucket_x_format_success_rate = float(pb_format_lookup.get((price_bucket, req.rest_type), global_mean))
+
     confidence = "high" if (cuisine_found and location_found) else ("medium" if used_live_data else "low")
     data_source = "live_google_places" if used_live_data else "historical_training_data"
 
@@ -367,7 +408,8 @@ def predict_success(req: PredictionRequest):
         'location_avg_success_rate': location_avg_success_rate,
         'cuisine_avg_success_rate': cuisine_avg_success_rate,
         'price_bracket_competition': price_bracket_competition,
-        'cuisine_format_pair_success_rate': cuisine_format_pair_success_rate
+        'cuisine_format_pair_success_rate': cuisine_format_pair_success_rate,
+        'price_bucket_x_format_success_rate': price_bucket_x_format_success_rate
     }
 
     input_df = pd.DataFrame([feature_dict])[model_feature_columns]
@@ -442,6 +484,7 @@ def predict_success(req: PredictionRequest):
             "location_avg_success_rate": round(location_avg_success_rate, 4),
             "cuisine_avg_success_rate": round(cuisine_avg_success_rate, 4),
             "cuisine_format_pair_success_rate": round(cuisine_format_pair_success_rate, 4),
+            "price_bucket_x_format_success_rate": round(price_bucket_x_format_success_rate, 4),
             "price_bracket_competition": int(price_bracket_competition)
         },
         "live_competition": live_info,

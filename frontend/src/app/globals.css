@@ -43,27 +43,33 @@ nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1.2rem 3rem;
-  background: rgba(130,50,0,0.88);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(174,142,28,0.2);
+  padding: 0.9rem 3.5rem;
+  background: rgba(35, 8, 14, 0.94);
+  backdrop-filter: blur(16px);
+  border-bottom: 1px solid rgba(174, 142, 28, 0.35);
+  box-shadow: 0 4px 24px rgba(0,0,0,0.5);
+  transition: all 0.3s ease;
 }
-.app-logo { font-family: var(--font-display); font-size: 2rem; letter-spacing: 0.04em; color: var(--c5); cursor: pointer; }
+.app-logo { 
+  font-family: var(--font-display); 
+  font-size: 2.2rem; 
+  letter-spacing: 0.04em; 
+  color: var(--c5); 
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  transition: transform 0.2s ease;
+}
+.app-logo:hover {
+  transform: scale(1.02);
+}
 .app-logo span { color: var(--c4); }
 nav button {
-  background: var(--c4);
-  color: var(--c1);
-  border: none;
-  padding: 0.6rem 1.6rem;
-  border-radius: 2px;
   font-family: var(--font-body);
-  font-size: 0.85rem;
-  font-weight: 500;
-  cursor: pointer;
-  letter-spacing: 0.05em;
-  transition: background 0.2s;
+  transition: all 0.2s ease;
 }
-nav button:hover { background: var(--c5); }
+
 
 /* ── HERO ── */
 #landing { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; position: relative; overflow: hidden; padding: 6rem 3rem 3rem; }
