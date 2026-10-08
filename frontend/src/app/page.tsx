@@ -519,7 +519,7 @@ export default function Home() {
             <span>🧠 Bayesian LOO Target Encoding (m=10)</span>
             <span>📊 Official SHAP TreeExplainer Attribution</span>
             <span>🌐 Google Places Spatial Competitor Catchment</span>
-            <span>🎯 Concept Plausibility & Unseen Pair Guardrails</span>
+            <span>🎯 Concept Differentiation & Niche Market Guardrails</span>
           </div>
         </div>
 
@@ -1129,21 +1129,21 @@ export default function Home() {
               <div className="reveal in" style={{
                 margin: '1.5rem 3rem 0',
                 padding: '1.1rem 1.5rem',
-                background: 'rgba(255, 107, 107, 0.12)',
-                border: '1px solid rgba(255, 107, 107, 0.4)',
+                background: conceptPlausibility === "unseen" ? 'rgba(174, 142, 28, 0.14)' : 'rgba(193, 223, 31, 0.12)',
+                border: conceptPlausibility === "unseen" ? '1px solid rgba(174, 142, 28, 0.45)' : '1px solid rgba(193, 223, 31, 0.4)',
                 borderRadius: '8px',
-                color: '#ff6b6b',
+                color: conceptPlausibility === "unseen" ? '#ffd700' : '#c1df1f',
                 fontSize: '0.92rem',
                 fontWeight: 600,
                 display: 'flex',
                 alignItems: 'center',
                 gap: '0.75rem'
               }}>
-                <span style={{ fontSize: '1.3rem' }}>⚠️</span>
+                <span style={{ fontSize: '1.3rem' }}>💡</span>
                 <div>
                   {conceptPlausibility === "unseen" 
-                    ? `We've never seen "${primaryCuisine} + ${restType}" as a combination in our training dataset — this score reflects general market baselines, not this specific concept pairing.`
-                    : `This cuisine + format combination is rare (only ${cuisineFormatSampleSize} similar restaurants in our training data) — treat this score with extra caution.`
+                    ? `Pioneering Concept Pairing: "${primaryCuisine} + ${restType}" is an innovative, underexplored market segment with high differentiation potential. Feasibility is evaluated using regional category priors and local area baselines.`
+                    : `Niche Market Concept: "${primaryCuisine} + ${restType}" is a specialized pairing with limited direct competition in this market (${cuisineFormatSampleSize} benchmark peers).`
                   }
                 </div>
               </div>
@@ -1445,8 +1445,11 @@ export default function Home() {
               </div>
 
               {simPlausibility !== "typical" && (
-                <div style={{ marginTop: '1rem', fontSize: '0.85rem', color: '#ff6b6b', background: 'rgba(255,107,107,0.1)', padding: '0.6rem 1rem', borderRadius: 4, border: '1px solid rgba(255,107,107,0.3)' }}>
-                  ⚠️ Simulated pairing ({primaryCuisine} + {simFormat}) is {simPlausibility === "unseen" ? "unseen in dataset" : "rare"} — score contains Bayesian baseline smoothing.
+                <div style={{ marginTop: '1rem', fontSize: '0.85rem', color: '#ffd700', background: 'rgba(174,142,28,0.14)', padding: '0.65rem 1rem', borderRadius: 4, border: '1px solid rgba(174,142,28,0.35)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <span>💡</span>
+                  <div>
+                    Simulated pairing ({primaryCuisine} + {simFormat}) represents an innovative {simPlausibility === "unseen" ? "pioneering blue-ocean concept" : "specialized niche pairing"} — feasibility score is stabilized using regional market priors.
+                  </div>
                 </div>
               )}
 

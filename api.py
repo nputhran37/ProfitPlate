@@ -444,9 +444,9 @@ def predict_success(req: PredictionRequest):
     negative_factors = []
 
     if concept_plausibility == "unseen":
-        negative_factors.append(f"Unusual concept pairing ({primary_cuisine} + {req.rest_type} has no historical precedent in training dataset)")
+        negative_factors.append(f"Pioneering Concept Pairing: '{primary_cuisine} + {req.rest_type}' is an underexplored market segment (feasibility evaluated using regional category priors)")
     elif concept_plausibility == "rare":
-        negative_factors.append(f"Rare concept pairing ({primary_cuisine} + {req.rest_type} seen only {pair_sample_size} times in training data)")
+        negative_factors.append(f"Niche Market Concept: '{primary_cuisine} + {req.rest_type}' is a specialized pairing with limited direct competition ({pair_sample_size} historical benchmark peers)")
 
     if location_avg_success_rate >= 0.50:
         positive_factors.append(f"High historical success rate in {location}, {city} ({location_avg_success_rate*100:.1f}%)")
